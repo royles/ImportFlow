@@ -218,7 +218,7 @@ def _interpretation(sheet: formats.Sheet) -> dict:
     plan = sheet.plan or {}
     return {"source": plan.get("source", ""), "model": plan.get("model", ""), "confidence": plan.get("confidence", 0), "table_start": sheet.table_start,
             "header_row": sheet.header_row, "metadata": plan.get("metadata", []), "properties": plan.get("properties", {}), "title": plan.get("title", ""),
-            "summary": plan.get("summary", ""), "notes": plan.get("notes", [])}
+            "summary": plan.get("summary", ""), "tags": plan.get("tags", []), "notes": plan.get("notes", [])}
 
 
 def _document_summary(extracted: dict) -> dict:
@@ -269,8 +269,13 @@ def _suggestions(upload: dict, result: dict) -> dict:
                              (result["kind"], *params))
     similar = [c for c in candidates if stem and stem in re.sub(r"[\d_\-\s.]+", " ", c["name"]).strip().lower()][:5]
     first = (result.get("sheets") or [{}])[0].get("interpretation") or {}
+    tags: list[str] = []
+    for sheet in result.get("sheets") or []:
+        for tag in (sheet.get("interpretation") or {}).get("tags") or []:
+            if tag not in tags:
+                tags.append(tag)
     return {"identical": same, "append_targets": similar, "name": Path(upload["filename"]).stem.replace("_", " ").strip()[:80] or "Dataset",
-            "description": describe_plan(first) if first else ""}
+            "description": describe_plan(first) if first else "", "tags": tags[:5]}
 
 
 # --- commit ---------------------------------------------------------------------------------

@@ -12,9 +12,11 @@ A plan is cached by a digest of the sample, so saving a file does not ask the mo
 
 import hashlib
 import json
+import re
+import time
 
 from backend import infer, llm, models, preamble
-from backend.settings import sample_rows
+from backend.settings import env_int, sample_rows
 
 PURPOSE = "table_structure"
 _CELL = 120
@@ -33,9 +35,10 @@ Answer with one JSON object and nothing else:
                 "role": "source" | "title" | "last_updated" | "owner" | "period" | "description" | "units" | "other"}],
   "title": "<a short title for the table, or empty>",
   "summary": "<one sentence on what the table contains, or empty>",
+  "tags": ["<2 to 5 short lowercase tags for finding this table by subject, e.g. energy, access to electricity, world bank>"],
   "confidence": <0 to 1>
 }
-Only rows above the table can be metadata. If the table starts on row 0, "metadata" is empty.
+Tags describe the subject and the source, never people or personal data. Only rows above the table can be metadata. If the table starts on row 0, "metadata" is empty.
 """
 
 
@@ -57,7 +60,7 @@ def _rules(rows: list[list], limit: int) -> dict:
     header_row = start + header_rel if header_rel >= 0 else -1
     entries = preamble.read_lines(rows, start)
     return {"source": "rules", "table_start": start, "header_row": header_row, "confidence": round(min(confidence, header_conf) if start else header_conf, 3),
-            "metadata": entries, "properties": preamble.properties(entries), "title": "", "summary": "", "notes": []}
+            "metadata": entries, "properties": preamble.properties(entries), "title": "", "summary": "", "tags": [], "notes": []}
 
 
 def _int(value) -> int | None:
@@ -112,7 +115,20 @@ def _check_model(answer: dict, rows: list[list], limit: int) -> tuple[dict | Non
         confidence = 0.8
     clean = lambda value, size: " ".join(str(value or "").split())[:size]  # noqa: E731
     return {"table_start": start, "header_row": header, "confidence": round(confidence, 3), "metadata": entries, "properties": preamble.properties(entries),
-            "title": clean(answer.get("title"), 120), "summary": clean(answer.get("summary"), 300)}, ""
+            "title": clean(answer.get("title"), 120), "summary": clean(answer.get("summary"), 300), "tags": _tags(answer.get("tags"))}, ""
+
+
+_TAG = re.compile(r"^[a-z0-9][a-z0-9 &/_.-]{0,38}[a-z0-9]$|^[a-z0-9]$")
+
+
+def _tags(value) -> list[str]:
+    """Up to five short lowercase tags from a model's answer; anything that is not a plain short label is dropped."""
+    out: list[str] = []
+    for item in value if isinstance(value, list) else []:
+        tag = " ".join(str(item or "").lower().split())
+        if _TAG.match(tag) and tag not in out:
+            out.append(tag)
+    return out[:5]
 
 
 def _reusable(cached: dict | None, digest: str, options: dict) -> bool:
@@ -124,8 +140,18 @@ def _reusable(cached: dict | None, digest: str, options: dict) -> bool:
     return (cached.get("source") == "model") == wants_model
 
 
+_paused_until = 0.0
+PAUSE_SECONDS = 60
+
+
+def reset_pause() -> None:
+    global _paused_until
+    _paused_until = 0.0
+
+
 def plan(name: str, rows: list[list], filename: str, options: dict) -> dict:
     """The structure of one table from its first rows. `options` may hold a chosen header row, cached plans and `use_ai`."""
+    global _paused_until
     limit = sample_rows()
     chosen = (options.get("header_rows") or {}).get(name)
     if chosen is None and options.get("header_row") is not None and not options.get("header_rows"):
@@ -136,7 +162,7 @@ def plan(name: str, rows: list[list], filename: str, options: dict) -> dict:
         start = max(0, header) if header >= 0 else 0
         entries = preamble.read_lines(rows, start)
         return {"source": "chosen", "table_start": start, "header_row": header, "confidence": 1.0, "metadata": entries,
-                "properties": preamble.properties(entries), "title": "", "summary": "", "notes": [], "digest": digest}
+                "properties": preamble.properties(entries), "title": "", "summary": "", "tags": [], "notes": [], "digest": digest}
     cached = (options.get("plans") or {}).get(name)
     store = options.get("_plans_out")
     if _reusable(cached, digest, options):
@@ -147,9 +173,14 @@ def plan(name: str, rows: list[list], filename: str, options: dict) -> dict:
     result["digest"] = digest
     if options.get("use_ai") is not False and models.resolve("llm"):
         try:
-            reply = llm.complete(PURPOSE, SYSTEM, _sample_json(rows, filename, limit), want_json=True)
+            if time.monotonic() < _paused_until:
+                raise llm.LlmError("it failed a moment ago and is being left alone for a minute")
+            with llm.limited(env_int("LLM_INTERPRET_TIMEOUT", 20, 3, 120)):
+                reply = llm.complete(PURPOSE, SYSTEM, _sample_json(rows, filename, limit), want_json=True)
             used, why = _check_model(llm.parse_json(reply["text"]), rows, limit)
         except llm.LlmError as exc:
+            if "left alone" not in str(exc):
+                _paused_until = time.monotonic() + PAUSE_SECONDS
             used, why, reply = None, f"The model could not be used ({exc}) so the rules were used.", None
         if used:
             result = {**result, **used, "source": "model", "model": reply["model"], "digest": digest, "notes": []}

@@ -5,12 +5,13 @@ reply, a str is sent as it is, and an int is an HTTP status to fail with. Every 
 in `state["requests"]` so tests can check what was sent.
 """
 
+import asyncio
 import json
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-state: dict = {"replies": [], "requests": [], "reject_response_format": False}
+state: dict = {"replies": [], "requests": [], "reject_response_format": False, "delay": 0}
 app = FastAPI()
 
 
@@ -18,6 +19,7 @@ def reset() -> None:
     state["replies"].clear()
     state["requests"].clear()
     state["reject_response_format"] = False
+    state["delay"] = 0
 
 
 def _next():
@@ -27,6 +29,8 @@ def _next():
 async def _answer(request: Request, wrap):
     body = await request.json()
     state["requests"].append({"path": request.url.path, "headers": dict(request.headers), "body": body})
+    if state["delay"]:
+        await asyncio.sleep(state["delay"])
     if state["reject_response_format"] and "response_format" in body:
         return JSONResponse({"error": {"message": "response_format is not supported"}}, status_code=400)
     reply = _next()

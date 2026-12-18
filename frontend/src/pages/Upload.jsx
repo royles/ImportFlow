@@ -135,6 +135,7 @@ export default function Upload({ meta, user, welcome }) {
 
 function statusText(item) {
   if (item.status === "waiting") return "Waiting"
+  if (item.status === "uploading" && item.sent >= item.file.size) return "Reading the file…"
   if (item.status === "uploading") return `Uploading ${pct(item.sent / item.file.size)} of ${bytes(item.file.size)}`
   if (item.status === "analysed") return `${item.upload.analysis.classification.label} · ready to review`
   if (item.status === "saving") return "Saving…"
@@ -148,7 +149,8 @@ function planFrom(analysis) {
     name: analysis.suggestions?.name || "",
     description: analysis.suggestions?.description || "",
     suggested: analysis.suggestions?.description || "",
-    tags: "",
+    tags: (analysis.suggestions?.tags || []).join(", "),
+    suggestedTags: (analysis.suggestions?.tags || []).join(", "),
     visibility: "private",
     mode: "create",
     dataset_id: "",
@@ -190,7 +192,8 @@ function Review({ item, meta, user, onPatch }) {
       onPatch((current) => {
         const fresh = planFrom(upload.analysis)
         const edited = current.plan.description !== current.plan.suggested
-        return { upload, plan: { ...fresh, name: current.plan.name, description: edited ? current.plan.description : fresh.description } }
+        const tagsEdited = current.plan.tags !== current.plan.suggestedTags
+        return { upload, plan: { ...fresh, name: current.plan.name, description: edited ? current.plan.description : fresh.description, tags: tagsEdited ? current.plan.tags : fresh.tags } }
       })
     } catch (err) {
       setError(err.message)
@@ -643,7 +646,7 @@ function SaveStep({ analysis, plan, setPlan, user }) {
           <Field label="Description" hint="Helps people and agents in ChartFlow and DocFlow find it.">
             <textarea rows={2} placeholder="Optional" value={plan.description} onChange={(event) => setPlan({ description: event.target.value })} maxLength={2000} />
           </Field>
-          <Field label="Tags" hint="Comma-separated.">
+          <Field label="Tags" hint={plan.suggestedTags && plan.tags === plan.suggestedTags ? "Suggested from the file. Comma-separated; edit freely." : "Comma-separated."}>
             <input value={plan.tags} onChange={(event) => setPlan({ tags: event.target.value })} />
           </Field>
           {user?.username ? <Sharing value={plan.visibility} onChange={(visibility) => setPlan({ visibility })} noun="dataset" /> : null}
