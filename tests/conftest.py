@@ -21,10 +21,11 @@ import pytest  # noqa: E402
 @pytest.fixture
 def data_dir(tmp_path, monkeypatch):
     """A fresh, empty ImportFlow for one test."""
-    from backend import db, interpret
+    from backend import db, interpret, readcache
     from backend.storage import iceberg
 
     interpret.reset_pause()
+    readcache.clear()
     folder = tmp_path / "data"
     monkeypatch.setenv("IMPORTFLOW_DATA_DIR", str(folder))
     db.reset_cache()

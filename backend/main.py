@@ -3,6 +3,7 @@
 import json
 import logging
 import secrets
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
+from starlette.middleware.gzip import GZipMiddleware
 
 from backend import (
     accesslog, audit, catalog, connections, contract, engine, flow_service, formats, grouping, guidance, infer, ingest, jobs, linkage, llm, models,
@@ -40,8 +42,25 @@ async def lifespan(_app: FastAPI):
     _call_quietly(connections.ensure_builtins)
     _call_quietly(ingest.purge_expired)
     _call_quietly(flow_service.announce)
+    threading.Thread(target=_warm, name="warm", daemon=True).start()
     async with mcp.session_manager.run():
         yield
+
+
+def _warm() -> None:
+    """Pay the one-off start-up costs (library imports, catalog set-up) before the first person opens a page."""
+    try:
+        import pyarrow.fs  # noqa: F401
+        import pyiceberg.table  # noqa: F401
+
+        engine.connect([]).close()
+        for lakehouse in connections.list_connections("lakehouse"):
+            try:
+                connections.catalog_for(connections.record(lakehouse["id"]))
+            except Exception:
+                continue
+    except Exception:
+        return
 
 
 API_DESCRIPTION = """REST API for ImportFlow: uploads, the dataset catalog, read-only queries, links, guidance, collections and connections.
@@ -186,11 +205,29 @@ class SecurityHeadersMiddleware:
                 extra = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"no-referrer"), (b"x-frame-options", b"DENY")]
                 if path != "/docs" and not path.startswith(("/api/", "/mcp", "/oauth/")):
                     extra.append((b"content-security-policy", UI_POLICY.encode()))
+                if message.get("status") == 200 and (path.startswith("/assets/") or path == "/" or path == "/index.html"):
+                    extra.append((b"cache-control", b"public, max-age=31536000, immutable" if path.startswith("/assets/") else b"no-cache"))
                 headers += [(k, v) for k, v in extra if k not in names]
                 message = {**message, "headers": headers}
             await send(message)
 
         await self.app(scope, receive, wrapped)
+
+
+class SelectiveGZip:
+    """gzip for the UI bundle and JSON API replies; not the MCP and OAuth endpoints and not file downloads."""
+
+    SKIP = ("/mcp", "/oauth/", "/.well-known/")
+
+    def __init__(self, app):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=5)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if not path or path.startswith(self.SKIP) or path.endswith(("/raw", "/download", "/export")) or "/export." in path:
+            return await self.app(scope, receive, send)
+        return await self.gzip(scope, receive, send)
 
 
 app.openapi = _openapi
@@ -199,6 +236,7 @@ for route in mcp_app.routes:
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(SecurityMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(SelectiveGZip)
 app.include_router(auth_routes.router)
 app.include_router(oauth.router)
 
