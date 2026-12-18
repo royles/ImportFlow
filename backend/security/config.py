@@ -16,6 +16,7 @@ CONSENT_NOTE = "It will see the datasets and documents you can see, and anything
 _WRITE = {"POST", "PUT", "PATCH", "DELETE"}
 ADMIN_ROUTES = [
     ({"GET", *_WRITE}, re.compile(r"^/api/connections(/.*)?$")),
+    ({"GET", *_WRITE}, re.compile(r"^/api/models(/.*)?$")),
     ({"GET"}, re.compile(r"^/api/audit(/export)?$")),
     ({"GET", *_WRITE}, re.compile(r"^/api/auth/users(/.*)?$")),
     ({"PUT"}, re.compile(r"^/api/(settings|peers)$")),

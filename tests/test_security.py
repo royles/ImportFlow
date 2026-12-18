@@ -93,13 +93,18 @@ def test_session_cookie_and_csrf(app_url, tmp_path):
 
 def test_connections_audit_and_users_are_admin_only(app_url):
     with closing(login(app_url, "ana")) as http:
-        for path in ("/api/connections", "/api/audit", "/api/auth/users", "/api/connections/presets"):
+        for path in ("/api/connections", "/api/audit", "/api/auth/users", "/api/connections/presets", "/api/models", "/api/models/presets", "/api/models/uses"):
             assert http.get(path).status_code == 403, path
         assert http.post("/api/connections", json={}).status_code == 403
+        assert http.post("/api/models", json={}).status_code == 403
+        assert http.put("/api/models/uses", json={}).status_code == 403
+        assert http.post("/api/models/environment/test").status_code == 403
+        assert http.get("/api/ai/status").status_code == 200
         assert http.post("/api/jobs/rescan").status_code == 403
         assert http.get("/api/connection-choices").status_code == 200
     with closing(login(app_url, "boss")) as http:
         assert http.get("/api/connections").status_code == 200
+        assert http.get("/api/models").status_code == 200
         assert http.get("/api/audit").status_code == 200
 
 

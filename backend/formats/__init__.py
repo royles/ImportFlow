@@ -28,6 +28,21 @@ class Sheet:
     total_rows: int = 0
     truncated: bool = False
     notes: list[str] = field(default_factory=list)
+    plan: dict = field(default_factory=dict)  # the interpreted structure: where the table starts and the metadata above it
+    table_start: int = 0  # 0-based row where the table (header included) starts; rows above it are metadata
+
+
+def describe_plan(plan: dict) -> list[str]:
+    """Notes for the wizard about how the top of the file was read."""
+    notes = []
+    if plan.get("table_start"):
+        lines = len([e for e in plan.get("metadata", [])])
+        by = {"model": f"by {plan.get('model', 'the model')}", "chosen": "as you chose", "rules": "by the rules"}.get(plan.get("source"), "")
+        notes.append(f"The table starts on row {plan['table_start'] + 1} ({by}); {lines} line{'s' if lines != 1 else ''} above it were read as metadata.")
+    elif plan.get("source") == "model":
+        notes.append(f"{plan.get('model', 'The model')} found no metadata above the table.")
+    notes += plan.get("notes", [])
+    return notes
 
 
 class Handler:

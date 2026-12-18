@@ -7,6 +7,8 @@ It is built on ChartFlow's foundation: the same sign-in (Argon2id passwords, ses
 ## What it does
 
 - **Upload wizard.** Drag and drop several files. Each is sent in chunks (8 MB by default, retried on failure), hashed with SHA-256 in the browser and checked on the server, so files of gigabytes work without holding them in memory. Then: what was detected and why, sheets and header rows, column names and types with confidence and examples, validation rules, a preview, and where it goes (create, append or replace; private or public; which warehouse or lakehouse).
+- **Top of the file.** Exports often put notes above the table: where the data came from, when it was last updated, who owns it. ImportFlow reads the first 10 rows (`IMPORTFLOW_SAMPLE_ROWS`) of every CSV file and spreadsheet sheet, finds where the table really starts (row 0 is assumed, then scanning continues) and reads each line above it as metadata (source, title, last updated, owner, period, description). The wizard shows what was found and lets you move the header row; on saving, the lines are kept with the table (catalog, manifest, Iceberg table properties) and a new dataset's description is filled from them. Rules do this for every file. With an AI model set up (below) the same rows are also sent to it, and its answer is used only where it checks out against the data.
+- **AI models (admins).** Optional. Add an OpenAI-compatible endpoint (Cloudera AI Inference, vLLM, Ollama, OpenAI), Anthropic or Amazon Bedrock under *AI models*. Keys are encrypted and never returned; endpoints get the same SSRF checks as connections. Each *use* of a model can be switched off or given its own model, and the page says exactly what each use sends. With no model, everything falls back to rules.
 - **Classification.** Content sniffing decides the format and the kind, not the extension. Structured data goes to the warehouse, unstructured to the lakehouse (rules below).
 - **Formats.** First release: CSV/TSV, Excel `.xlsx`/`.xlsm`, Excel 97–2003 `.xls`, OpenDocument `.ods` (all sheets, header-row detection that skips title rows), and PDF (metadata, text per page, entities, keywords, summary, language; scanned PDFs flagged as needing OCR). Parquet, JSON/JSON Lines, Word, e-mail, images, audio and plain text are recognised too. Handlers are pluggable (`backend/formats/`): a class with `sniff`, `read` (tables) or `extract` (documents).
 - **Catalog.** Datasets with owners, private or public visibility, per-user viewer or editor shares, tags, versions with lineage, profiles, validation results, download as CSV or Parquet (formula-escaped), and the original file of every version.
@@ -26,7 +28,7 @@ It is built on ChartFlow's foundation: the same sign-in (Argon2id passwords, ses
 5. If the best structured and unstructured scores are within 0.15 (for example a `.txt` that is also cleanly delimited), the result is **ambiguous**: it is saved with the best guess (unstructured wins a tie, because a raw object loses nothing) and the review inbox asks; answering "load it as a table" creates the table too.
 6. A PDF where at least half the pages hold images but fewer than 25 characters of text is **scanned**: stored, flagged `needs_ocr`, and left out of mention matching until OCR exists.
 
-Assumptions: the header row is the first row (in the first 60) whose cells are mostly distinct text above rows that look like data; types are chosen from a sample (BIGINT, DOUBLE, DECIMAL, BOOLEAN, DATE, TIMESTAMP, VARCHAR) and values that will not convert become empty and are counted, never silently changed; a structured file keeps its original in the lakehouse unless "keep the original" is unticked.
+Assumptions: the table starts on the first of the first 10 rows that has the file's usual column count and is followed by rows of the same shape (row 0 if it does; shorter lines above it are metadata), and the header row is the first row of the table whose cells are mostly distinct text above rows that look like data; types are chosen from a sample (BIGINT, DOUBLE, DECIMAL, BOOLEAN, DATE, TIMESTAMP, VARCHAR) and values that will not convert become empty and are counted, never silently changed; a structured file keeps its original in the lakehouse unless "keep the original" is unticked.
 
 ## Storage layout and the contract for ChartFlow and DocFlow
 
@@ -83,6 +85,9 @@ CDSW_APP_PORT=8100 IMPORTFLOW_ADMIN_PASSWORD='choose-a-long-one' python3 start.p
 | `IMPORTFLOW_AUTO_APPLY_CONFIDENCE` | 0 (off) | Recommended merge options at or above this are applied without review |
 | `IMPORTFLOW_CONNECTION_HOSTS` | | Private hosts or domains connections may use without being marked internal |
 | `IMPORTFLOW_CONNECTION_PORTS` | 443, 8443, 9000, 9020, 9021, 9878, 10000, 10001, 21050, 28000 | Ports connections may use unless internal |
+| `IMPORTFLOW_SAMPLE_ROWS` | 10 | Rows at the top of a table file that are examined (and sent to a model, if one is used) to find the table |
+| `IMPORTFLOW_LLM_BASE_URL`, `IMPORTFLOW_LLM_MODEL` | | Set a model from the environment (an OpenAI-compatible endpoint; it appears as the read-only model *environment*) |
+| `IMPORTFLOW_LLM_API_KEY` or `_API_KEY_FILE` | | Its key, as a variable or a file path. Also `_PROVIDER` (`openai`, `anthropic`, `bedrock`), `_REGION` (Bedrock), `_INTERNAL=1` (private address or plain http), `_JSON_MODE`, `_TIMEOUT`, `_MAX_TOKENS`, `_VERIFY_TLS`, `_CA_BUNDLE` |
 | `IMPORTFLOW_SESSION_HOURS` | 12 | Web sessions |
 | `IMPORTFLOW_AUTH` | on | `off` only for local development |
 
@@ -121,6 +126,8 @@ ImportFlow signs in every caller itself (`backend/security/`), as ChartFlow does
 
 Tokens are random, stored as hashes, scoped to one audience and revocable. Roles `ux`, `api`, `mcp` say where a user may connect; `admin` adds connections, users, the audit log and full visibility. Dataset rules are enforced in SQL for every list, read, query, link, collection, question and manifest: 404 for what you cannot see, 403 for what you cannot change. Sign-in throttling, the opt-in trusted-header SSO (`IMPORTFLOW_TRUSTED_USER_HEADER` + `IMPORTFLOW_TRUSTED_USER_HEADER_OPT_IN=yes` + `IMPORTFLOW_TRUSTED_PROXY_SECRET`) and `/docs` behave as in ChartFlow; leave header SSO off when unauthenticated access is on.
 
+AI models: a model sees only what a use says it sends (today the first 10 rows of a table file, cells cut to 120 characters, and the file name), and only when an admin has set a model up and left that use on. A user can untick "Let the model read the top of the file" per upload. The audit log records each call (purpose, model, characters sent, outcome), never the content. A model's reply is untrusted: it is parsed into a fixed shape, row numbers must lie inside the sample and the rows after them must look like a table, and every metadata value must appear in the line it claims to come from; anything else is dropped and the rules are used. Instructions inside a file are data, not commands, and a model has no tools. Model endpoints must be https (http only when marked internal), are never redirected, and private or link-local addresses are refused unless marked internal. Azure OpenAI is not supported yet (its URLs need a query string).
+
 Uploads: names from the client are never used as paths (server ids for staging, sanitised names in object keys); size, type and content are checked before data is stored; archives inside Office files are checked for traversal and zip bombs; formulas and macros are never evaluated; raw downloads are attachments with `nosniff`, and HTML or SVG are served as octet-stream. DuckDB runs with external access off, allowed directories only and its configuration locked.
 
 ## Developing
@@ -140,7 +147,7 @@ npm run build
 
 ## Not in this release
 
-- OCR for scanned PDFs (flagged only), embeddings or semantic similarity, and LLM enrichment (summaries and tags come from rules, not a model).
+- OCR for scanned PDFs (flagged only) and embeddings or semantic similarity. A model reads only the top of table files so far; other uses (column descriptions, document summaries, plain-language link explanations) are listed in the PR for review.
 - Native ADLS Gen2 and GCS storage.
 - Fuzzy matching of values that are spelled differently (matching is exact after normalising case, spaces and accents) and composite keys.
 - Replace on CDW drops and recreates the published table, so CDW does not keep the earlier version (Iceberg in the lakehouse does, and undo uses it).

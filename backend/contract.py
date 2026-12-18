@@ -40,7 +40,7 @@ def entry(dataset: dict) -> dict:
     tables = [{
         "name": t["name"], "sheet": t.get("sheet", ""), "format": "iceberg" if t.get("identifier") and not dataset.get("registered") else "",
         "iceberg": {"identifier": t.get("identifier", ""), "location": t.get("location", ""), "metadata_location": t.get("metadata_location", "")},
-        "rows": t.get("rows", 0), "columns": t.get("columns", []), "cdw": t.get("cdw"), "role": "metadata" if t.get("metadata") else "data",
+        "rows": t.get("rows", 0), "columns": t.get("columns", []), "cdw": t.get("cdw"), "role": "metadata" if t.get("metadata") else "data", "source_metadata": t.get("source_metadata") or {},
     } for t in dataset["tables"]]
     out = {
         "id": dataset["id"], "slug": dataset["slug"], "name": dataset["name"], "description": dataset["description"], "kind": dataset["kind"],

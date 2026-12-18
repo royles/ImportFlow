@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 
 from backend import (
-    accesslog, audit, catalog, connections, contract, engine, flow_service, formats, grouping, guidance, infer, ingest, jobs, linkage,
+    accesslog, audit, catalog, connections, contract, engine, flow_service, formats, grouping, guidance, infer, ingest, jobs, linkage, llm, models,
     query, secret_store, security, sources,
 )
 from backend.errors import BadRequest, Forbidden, NotFound
@@ -512,6 +512,54 @@ def actions_verb(action_id: str, verb: str) -> dict:
     if verb not in handlers:
         raise HTTPException(status_code=404, detail="Not found.")
     return _call(lambda: handlers[verb](action_id))
+
+
+# --- models (admin, except the status) --------------------------------------------------------
+
+@app.get("/api/ai/status")
+def ai_status() -> dict:
+    """Whether a model is set up for each purpose, so the upload wizard can offer or hide the AI options."""
+    return models.status()
+
+
+@app.get("/api/models")
+def models_list() -> dict:
+    return {"models": models.list_models(), "uses": models.uses()}
+
+
+@app.get("/api/models/presets")
+def models_presets() -> dict:
+    return models.presets()
+
+
+@app.put("/api/models/uses")
+def models_set_uses(payload: dict) -> dict:
+    return {"uses": _call(lambda: models.set_uses(payload))}
+
+
+@app.post("/api/models", status_code=201)
+def models_create(payload: dict) -> dict:
+    return _call(lambda: models.create(payload))
+
+
+@app.get("/api/models/{model_id}")
+def models_get(model_id: str) -> dict:
+    return _call(lambda: models.get(model_id))
+
+
+@app.patch("/api/models/{model_id}")
+def models_update(model_id: str, payload: dict) -> dict:
+    return _call(lambda: models.update(model_id, payload))
+
+
+@app.delete("/api/models/{model_id}", status_code=204)
+def models_delete(model_id: str) -> None:
+    _call(lambda: models.delete(model_id))
+
+
+@app.post("/api/models/{model_id}/test")
+def models_test(model_id: str) -> dict:
+    return _call(lambda: llm.test(model_id))
 
 
 # --- connections (admin) --------------------------------------------------------------------

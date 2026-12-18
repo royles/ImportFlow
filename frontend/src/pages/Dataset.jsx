@@ -156,6 +156,7 @@ function Schema({ dataset }) {
   return (
     <section className="panel">
       <TablePicker dataset={dataset} table={table} setTable={setTable} />
+      <SourceMetadata meta={dataset.tables?.find((t) => t.name === table)?.source_metadata} />
       {failures.length ? (
         <div className="rule-results">
           <h3>Validation</h3>
@@ -213,6 +214,33 @@ function Schema({ dataset }) {
         <p className="hint">No profile for this table.</p>
       )}
     </section>
+  )
+}
+
+function SourceMetadata({ meta }) {
+  if (!meta || (!meta.lines?.length && !meta.summary)) return null
+  return (
+    <div className="source-meta">
+      <h3>Source metadata</h3>
+      <p className="hint">
+        From the top of {meta.file}, where the table starts on row {meta.table_start_row}. Read by {meta.interpreted_by || "rules"}.
+      </p>
+      {meta.summary ? <p>{meta.summary}</p> : null}
+      <table className="meta-lines">
+        <tbody>
+          {(meta.lines || []).map((line) => (
+            <tr key={line.row}>
+              <td className="num">{line.row + 1}</td>
+              <td>
+                <span className="badge">{(line.role || "other").replace("_", " ")}</span>
+              </td>
+              <td>{line.key || ""}</td>
+              <td>{line.value}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 

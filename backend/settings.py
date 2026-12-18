@@ -67,6 +67,11 @@ def chunk_bytes() -> int:
     return env_int("CHUNK_MB", 8, 1, 64) * 1024 * 1024
 
 
+def sample_rows() -> int:
+    """Rows from the top of a table file that are examined (and sent to a model, when one is set) to find where the table starts."""
+    return env_int("SAMPLE_ROWS", 10, 3, 50)
+
+
 def max_rows_per_table() -> int:
     """Most rows read from one sheet or file. 0 is not allowed, so a runaway file cannot fill the disk."""
     return env_int("MAX_ROWS", 5_000_000, 1000, 500_000_000)
