@@ -391,10 +391,18 @@ def graph() -> dict:
     """Nodes (datasets the caller can see) and edges (links between them), for the relationship view."""
     from backend import access
 
+    from backend import catalog
+
     links = list_relationships()
+    shape: dict[str, dict] = {}
+    for table in catalog.readable_tables():
+        item = shape.setdefault(table["dataset"]["id"], {"tables": 0, "rows": 0, "columns": 0})
+        item["tables"] += 1
+        item["rows"] += int(table["entry"].get("rows") or 0)
+        item["columns"] += len(table["columns"])
     with db.connect() as conn:
         where, params = access.visible_sql("d")
-        nodes = [{"id": d["id"], "name": d["name"], "kind": d["kind"], "origin": d["origin"]}
+        nodes = [{"id": d["id"], "name": d["name"], "kind": d["kind"], "origin": d["origin"], **shape.get(d["id"], {"tables": 0, "rows": 0, "columns": 0})}
                  for d in db.rows(conn, f"SELECT d.id, d.name, d.kind, d.origin FROM datasets d WHERE {where} ORDER BY d.name", params)]
     return {"nodes": nodes, "edges": links}
 
