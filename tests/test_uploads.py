@@ -164,6 +164,10 @@ def test_health_meta_and_flow_service(client):
     assert ".xlsx" in meta["extensions"] and meta["chunk_bytes"] > 0
     service = client.get("/.well-known/flow-service.json").json()
     assert service["kind"] == "importflow" and any(p["capability"] == "data.query" for p in service["provides"])
+    needs = {n["capability"]: n for n in service["needs"]}
+    assert set(needs) == {"llm.chat", "llm.vision", "speech.transcribe", "storage.lakehouse", "storage.warehouse"}
+    assert needs["llm.chat"]["configured"] is False and needs["llm.chat"]["required"] is False and needs["llm.chat"]["configure"]["write"] == "PUT /api/models"
+    assert needs["storage.lakehouse"]["required"] and needs["storage.lakehouse"]["configured"] and not needs["storage.warehouse"]["configured"]
 
 
 def test_delete_with_purge_drops_tables(client, files):
