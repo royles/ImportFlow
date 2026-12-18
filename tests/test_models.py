@@ -161,3 +161,13 @@ def test_bad_replies_and_failures_are_errors_not_crashes(client, llm_server):
     audit = client.get("/api/audit?action=model.call").json()
     assert audit["total"] == 2 and "sk-secret" not in str(audit) and "ping" not in str(audit)
     assert json.dumps(audit).count("tiny") >= 2
+
+
+def test_the_flow_service_document_reports_a_model_once_it_is_set_up(client, llm_server):
+    before = {n["capability"]: n for n in client.get("/.well-known/flow-service.json").json()["needs"]}
+    assert before["llm.chat"]["configured"] is False
+    configure(client, llm_server)
+    text = client.get("/.well-known/flow-service.json").text
+    after = {n["capability"]: n for n in json.loads(text)["needs"]}
+    assert after["llm.chat"]["configured"] is True and after["llm.vision"]["configured"] is False
+    assert llm_server.url not in text and "tiny" not in text and "sk-secret" not in text

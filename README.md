@@ -43,6 +43,7 @@ Per lakehouse connection (the local one is `data/lakehouse/local/`):
 The manifest (`importflow.manifest/v1`) lists each dataset with its Iceberg identifiers, table and metadata locations, snapshot, columns and row counts, the CDW table if published, and for documents the raw object URI, content type and SHA-256. Consumers read it from:
 
 - REST: `GET /api/contract/manifest` (filtered to the caller), `GET /api/contract/datasets/{id}`, `GET /api/datasets/{id}/preview`, `POST /api/query`, `GET /api/datasets/{id}/text`, `GET /api/datasets/{id}/raw`.
+- Discovery: `GET /.well-known/flow-service.json` (public, no secrets) lists what ImportFlow provides and `needs`: the language, vision and speech models and the lakehouse and warehouse, each with `required`, `configured` and where to set it up, so a hub such as WeaveFlow can show what is missing.
 - MCP: `get_manifest`, `list_datasets`, `describe_dataset`, `preview_dataset`, `list_query_tables`, `query_datasets`, `list_documents`, `get_document_text`, `list_relationships`, `list_collections`, `list_guidance`, `answer_guidance`, `upload_file` (base64 or text, up to `IMPORTFLOW_MCP_UPLOAD_MB`, default 10), `list_peers`, and for admins `list_connections`, `save_connection`, `test_connection`, `remove_connection`.
 - Storage: any engine with access to the bucket can read the Iceberg tables directly (the lakehouse copy of the manifest is written by the system and lists every dataset in that lakehouse, so give bucket access only to services that may see all of it).
 
