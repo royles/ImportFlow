@@ -99,6 +99,9 @@ def save_update(payload: dict) -> dict:
     plain = [f"{s}.{k}" for s in ("bedrock", "openai") for k in cfg[s] if k not in SECRET_FIELDS[s] and cfg[s][k] != before[s][k]]
     changed = sorted(plain + [role for role in ROLES if cfg[role] != before[role]])
     secrets = sorted(f"{s}.{k}" for s, keys in SECRET_FIELDS.items() for k in keys if cfg[s][k] != before[s][k])
+    from backend import interpret
+
+    interpret.reset_pause()
     audit.record("model.settings", changed=changed, secrets_changed=secrets)
     return public(cfg)
 

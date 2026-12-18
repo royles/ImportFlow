@@ -9,7 +9,9 @@ records only the feature, the role, the model, how much was sent and the outcome
 import base64
 import json
 import re
+import threading
 import time
+from contextlib import contextmanager
 
 import httpx
 
@@ -53,17 +55,37 @@ def _timeout() -> int:
     return env_int("LLM_TIMEOUT", 30, 5, 300)
 
 
+_budget = threading.local()
+
+
+@contextmanager
+def limited(seconds: int, attempts: int = 1):
+    """Within this block every model call gives up after `seconds` per request and tries `attempts` times:
+    for calls a person is waiting on, where the rules are a fine answer."""
+    before = getattr(_budget, "value", None)
+    _budget.value = (seconds, attempts)
+    try:
+        yield
+    finally:
+        _budget.value = before
+
+
+def _limits() -> tuple[int, int]:
+    return getattr(_budget, "value", None) or (_timeout(), 2)
+
+
 def _post(url: str, headers: dict, **body) -> dict:
     last = ""
-    for attempt in range(2):
+    timeout, attempts = _limits()
+    for attempt in range(attempts):
         try:
-            with httpx.Client(timeout=_timeout(), follow_redirects=False, verify=_verify()) as client:
+            with httpx.Client(timeout=timeout, follow_redirects=False, verify=_verify()) as client:
                 reply = client.post(url, headers=headers, **body)
         except httpx.HTTPError as exc:
             last = f"The model server did not answer ({type(exc).__name__})."
             time.sleep(0.5 * (attempt + 1))
             continue
-        if reply.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+        if reply.status_code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
             last = f"The model server answered {reply.status_code}."
             time.sleep(1.0)
             continue
@@ -132,7 +154,7 @@ def _bedrock_converse(found: dict, system: str, blocks: list, max_tokens: int) -
     if creds.get("access_key_id") and creds.get("secret_access_key"):
         kwargs = {"aws_access_key_id": creds["access_key_id"], "aws_secret_access_key": creds["secret_access_key"],
                   "aws_session_token": creds.get("session_token") or None}
-    client = boto3.client("bedrock-runtime", region_name=found["region"], config=Config(read_timeout=_timeout(), retries={"max_attempts": 2}), **kwargs)
+    client = boto3.client("bedrock-runtime", region_name=found["region"], config=Config(read_timeout=_limits()[0], connect_timeout=min(10, _limits()[0]), retries={"max_attempts": _limits()[1]}), **kwargs)
     try:
         data = client.converse(modelId=found["model"], system=[{"text": system}], messages=[{"role": "user", "content": blocks}],
                                inferenceConfig={"maxTokens": max_tokens, "temperature": 0})
