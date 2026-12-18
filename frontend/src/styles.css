@@ -1080,14 +1080,23 @@ tr.clickable { cursor: pointer; }
 .evidence dt { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .evidence dd { margin: 0; font-size: 0.85rem; }
 .evidence .prop { display: grid; }
-.graph { width: 100%; height: auto; background: var(--sunken); border-radius: var(--radius); margin-top: 0.6rem; }
-.graph .edge { stroke: var(--muted); }
-.graph .edge.foreign_key, .graph .edge.joinable { stroke: var(--accent); }
-.graph .edge.duplicate, .graph .edge.version_of { stroke: #d97706; }
-.graph .edge.mentions { stroke: #7c3aed; stroke-dasharray: 4 3; }
-.graph .edge.rejected { stroke-dasharray: 2 4; }
-.graph text { font-size: 12px; fill: var(--text); paint-order: stroke; stroke: var(--sunken); stroke-width: 3px; }
-.graph .node.on circle { stroke: var(--text); stroke-width: 2px; }
+.graph { width: 100%; height: auto; background: var(--sunken); border-radius: var(--radius); margin-top: 0.4rem; }
+.graph .hit { stroke: transparent; stroke-width: 16px; }
+.graph .edge { fill: none; stroke-linecap: round; }
+.graph .edge.suggested { stroke-dasharray: 7 5; }
+.graph .dim { opacity: 0.18; }
+.graph text { font-size: 13px; fill: var(--text); paint-order: stroke; stroke: var(--sunken); stroke-width: 3px; pointer-events: none; }
+.graph .node circle { stroke: var(--sunken); stroke-width: 2px; }
+.graph .node.on circle { stroke: var(--text); }
+.graph .edge-label rect { fill: var(--surface); stroke: var(--border-strong); }
+.graph .edge-label text { font-size: 11px; stroke: none; fill: var(--text); }
+.graph-legend { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; list-style: none; margin: 0.5rem 0 0; padding: 0; font-size: 0.8rem; color: var(--muted); align-items: center; }
+.graph-legend .swatch { display: inline-block; width: 1.4rem; height: 0.3rem; border-radius: 2px; vertical-align: middle; margin-right: 0.2rem; }
+.graph-legend .swatch.dashed { background: repeating-linear-gradient(90deg, var(--muted) 0 6px, transparent 6px 10px); }
+.graph-legend .swatch.solid { background: var(--muted); }
+.graph-legend .hint { margin: 0 0 0 auto; }
+.range { white-space: nowrap; }
+.range input { width: 9rem; }
 .collections, .actions-list, .rules-list, .connections, .browse-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
 .collection { padding: 0.7rem 0.9rem; border: 1px solid var(--border); border-radius: var(--radius); }
 .collection.dismissed { opacity: 0.55; }
