@@ -117,7 +117,96 @@ def run(sql: str, max_rows: int | None = None) -> dict:
     }
 
 
+def kind_of_type(arrow_type: str) -> str:
+    """numeric, temporal, boolean or text, from an Arrow type name."""
+    name = (arrow_type or "").lower()
+    if name.startswith(("int", "uint", "float", "double", "decimal", "halffloat")):
+        return "numeric"
+    if name.startswith(("date", "timestamp", "time")):
+        return "temporal"
+    if name.startswith("bool"):
+        return "boolean"
+    return "text"
+
+
 def tables_for_caller() -> list[dict]:
     """What a person or agent may query: table, dataset and columns."""
     return [{"table": t["name"], "dataset_id": t["dataset"]["id"], "dataset": t["dataset"]["name"], "kind": t["dataset"]["kind"],
-             "view": bool(t["entry"].get("view")), "columns": t["columns"]} for t in catalog.readable_tables()]
+             "view": bool(t["entry"].get("view")), "rows": t["entry"].get("rows"),
+             "columns": [{**c, "kind": kind_of_type(c.get("type", ""))} for c in t["columns"]]} for t in catalog.readable_tables()]
+
+
+def _table_columns(table: str) -> dict:
+    found = next((t for t in tables_for_caller() if t["table"].lower() == str(table).lower()), None)
+    if found is None:
+        raise BadRequest(f"There is no table {table!r} that you can query.")
+    return found
+
+
+def column_values(table: str, column: str, limit: int = 20) -> dict:
+    """The most common values of a column with their counts, and its range and how full it is."""
+    found = _table_columns(table)
+    names = {c["name"]: c for c in found["columns"]}
+    if column not in names:
+        raise BadRequest(f"{column!r} is not a column of {found['table']}.")
+    ident, col = _quote(found["table"]), _quote(column)
+    limit = max(1, min(int(limit or 20), 100))
+    values = run(f"SELECT {col} AS value, COUNT(*) AS rows_count FROM {ident} GROUP BY {col} ORDER BY COUNT(*) DESC, 1 LIMIT {limit}", limit)
+    stats = None
+    try:
+        out = run(f"SELECT MIN({col}) AS min_value, MAX({col}) AS max_value, COUNT({col}) AS non_null, COUNT(*) AS total FROM {ident}", 1)
+        stats = dict(zip([c["name"] for c in out["columns"]], out["rows"][0])) if out["rows"] else None
+    except BadRequest:
+        pass
+    return {"table": found["table"], "column": column, "type": names[column]["type"], "kind": names[column]["kind"], "values": values["rows"], "stats": stats}
+
+
+_AGGREGATES = {"sum", "avg", "min", "max", "count", "count_distinct"}
+_GRAINS = {"day", "week", "month", "quarter", "year"}
+_MEASURE_KINDS = {"sum": ("numeric",), "avg": ("numeric",), "min": ("numeric", "temporal"), "max": ("numeric", "temporal")}
+
+
+def build(payload: dict) -> dict:
+    """Write the SQL for 'a measure by a dimension' on one table. The person can edit it before it runs."""
+    found = _table_columns(payload.get("table"))
+    kinds = {c["name"]: c["kind"] for c in found["columns"]}
+    dimension = str(payload.get("dimension") or "").strip()
+    measure = str(payload.get("measure") or "").strip()
+    aggregate = str(payload.get("aggregate") or "sum").lower()
+    grain = str(payload.get("grain") or "").lower()
+    if aggregate not in _AGGREGATES:
+        raise BadRequest(f"aggregate must be one of: {', '.join(sorted(_AGGREGATES))}.")
+    for label, name in (("dimension", dimension), ("measure", measure)):
+        if name and name not in kinds:
+            raise BadRequest(f"The {label} {name!r} is not a column of {found['table']}.")
+    allowed = _MEASURE_KINDS.get(aggregate)
+    if measure and allowed and kinds[measure] not in allowed:
+        raise BadRequest(f"{aggregate.upper()} needs a {' or '.join(allowed)} column, but {measure!r} is {kinds[measure]}. Pick another column, or count the rows instead.")
+    if grain and dimension and kinds.get(dimension) != "temporal":
+        raise BadRequest(f"A date grain needs a date or time column, but {dimension!r} is {kinds.get(dimension)}.")
+    if grain and grain not in _GRAINS:
+        raise BadRequest(f"grain must be one of: {', '.join(sorted(_GRAINS))}.")
+    limit = max(1, min(int(payload.get("limit") or 200), query_max_rows()))
+    table = _quote(found["table"])
+    if not dimension and not measure:
+        return {"sql": f"SELECT *\nFROM {table}\nLIMIT {limit}"}
+    if aggregate != "count" and not measure:
+        aggregate = "count"
+    parts = []
+    if dimension:
+        col = _quote(dimension)
+        expr, alias = (f"date_trunc('{grain}', {col})", f"{dimension}_{grain}") if grain else (col, dimension)
+        parts.append(f"{expr} AS {_quote(alias)}")
+    if aggregate == "count" and not measure:
+        agg, alias = "COUNT(*)", "row_count"
+    elif aggregate == "count_distinct":
+        agg, alias = f"COUNT(DISTINCT {_quote(measure)})", f"distinct_{measure}"
+    elif aggregate == "count":
+        agg, alias = f"COUNT({_quote(measure)})", f"count_{measure}"
+    else:
+        agg, alias = f"{aggregate.upper()}({_quote(measure)})", f"{aggregate}_{measure}"
+    parts.append(f"{agg} AS {_quote(alias)}")
+    sql = f"SELECT {', '.join(parts)}\nFROM {table}"
+    if dimension:
+        sql += f"\nGROUP BY 1\nORDER BY {'1' if grain else '2 DESC'}"
+    return {"sql": sql + f"\nLIMIT {limit}"}

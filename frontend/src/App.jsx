@@ -79,7 +79,7 @@ function Workspace({ user, auth, onSignOut }) {
     ["documents", "file", "Documents"],
     ["inbox", "inbox", "Review inbox", inbox],
     ["links", "link", "Links & collections"],
-    ["query", "code", "Query"],
+    ["query", "code", "Explore tables"],
   ]
   const foot = [admin ? ["connections", "cloud", "Connections"] : null, admin ? ["models", "cpu", "AI models"] : null, admin ? ["audit", "history", "Audit log"] : null, ["agents", "plug", "Agents & services"], ["access", "gear", "Access"]].filter(Boolean)
   const [datasetKind, setDatasetKind] = useState("")

@@ -57,6 +57,8 @@ export const api = {
   rawUrl: (id, version) => `${ds(id)}/raw?${qs({ version })}`,
   query: (sql) => request("/api/query", json("POST", { sql })),
   queryTables: () => request("/api/query/tables"),
+  columnValues: (table, column) => request(`/api/query/values?${qs({ table, column })}`),
+  queryBuilder: (payload) => request("/api/query/builder", json("POST", payload)),
   relationships: (params = {}) => request(`/api/relationships?${qs(params)}`),
   graph: () => request("/api/graph"),
   decideLink: (id, status, reason = "") => request(`/api/relationships/${id}`, json("PATCH", { status, reason })),

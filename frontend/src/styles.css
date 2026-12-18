@@ -1158,3 +1158,14 @@ tr.clickable { cursor: pointer; }
 .model-purposes select { min-width: 10rem; }
 .model-purposes td, .model-purposes th { padding: 0.35rem 0.6rem 0.35rem 0; text-align: left; vertical-align: top; }
 .plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; font-size: 0.88rem; }
+.table-list input { width: 100%; margin-bottom: 0.5rem; }
+.table-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.3rem; max-height: 70vh; overflow: auto; }
+.table-card { display: flex; gap: 0.5rem; align-items: flex-start; width: 100%; text-align: left; padding: 0.45rem 0.6rem; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); font-weight: 400; }
+.table-card strong { display: block; font-size: 0.88rem; overflow-wrap: anywhere; }
+.table-card small { display: block; color: var(--muted); font-size: 0.75rem; }
+.table-card:hover { border-color: var(--accent); }
+.table-card.on { background: var(--accent-soft); border-color: var(--accent); }
+.explore-main { display: grid; gap: 1rem; min-width: 0; }
+.values { margin: 0.5rem 0; }
+.table-cards li { margin: 0; padding: 0; display: block; }
+.table-card { justify-content: flex-start; box-sizing: border-box; margin: 0; }

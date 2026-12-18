@@ -425,6 +425,16 @@ def query_tables() -> dict:
     return {"tables": query.tables_for_caller(), "dialect": "duckdb"}
 
 
+@app.get("/api/query/values")
+def query_values(table: str, column: str, limit: int = 20) -> dict:
+    return _call(lambda: query.column_values(table, column, limit))
+
+
+@app.post("/api/query/builder")
+def query_builder(payload: dict) -> dict:
+    return _call(lambda: query.build(payload))
+
+
 @app.get("/api/relationships")
 def relationships(min_confidence: float = 0.0, include_rejected: bool = False) -> dict:
     return {"relationships": linkage.list_relationships("", include_rejected, min_confidence)}
