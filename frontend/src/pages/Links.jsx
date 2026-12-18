@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { api } from "../api"
-import { Confidence, Icon, pct, when } from "../components"
+import { Confidence, Icon, ICONS, pct, when } from "../components"
 
 const KIND_LABEL = {
   foreign_key: "References",
@@ -115,6 +115,7 @@ export default function Links() {
   const [kind, setKind] = useState("")
   const [selected, setSelected] = useState("")
   const [pair, setPair] = useState("")
+  const [weak, setWeak] = useState(null)
   const [error, setError] = useState("")
 
   const load = useCallback(() => {
@@ -129,6 +130,9 @@ export default function Links() {
   useEffect(load, [load])
 
   const shown = (graph?.edges || []).filter((e) => e.confidence >= min && (!kind || e.kind === kind))
+  const weakCount = shown.filter((e) => WEAK.has(e.kind)).length
+  const weakOn = weak ?? weakCount <= 6
+  const drawn = weakOn ? shown : shown.filter((e) => !WEAK.has(e.kind))
   const edges = shown
     .filter((e) => (!selected || e.a.dataset_id === selected || e.b.dataset_id === selected) && (!pair || [e.a.dataset_id, e.b.dataset_id].sort().join("|") === pair))
     .sort((x, y) => (x.status === "suggested" ? 0 : 1) - (y.status === "suggested" ? 0 : 1) || y.confidence - x.confidence)
@@ -156,6 +160,11 @@ export default function Links() {
                 </option>
               ))}
             </select>
+            {weakCount ? (
+              <label className="check">
+                <input type="checkbox" checked={weakOn} onChange={(event) => setWeak(event.target.checked)} /> Similar-column links ({weakCount})
+              </label>
+            ) : null}
             <label className="range">
               <span>Min confidence {pct(min)}</span>
               <input type="range" min={0} max={1} step={0.05} value={min} onChange={(event) => setMin(Number(event.target.value))} />
@@ -165,7 +174,7 @@ export default function Links() {
         {graph ? (
           <Graph
             nodes={graph.nodes}
-            edges={shown}
+            edges={drawn}
             selected={selected}
             pair={pair}
             onSelect={(id) => {
@@ -206,14 +215,20 @@ export default function Links() {
   )
 }
 
-const NODE_COLORS = { structured: "var(--accent)", unstructured: "#d97706", view: "#7c3aed" }
+const LANES = {
+  document: { title: "Documents", note: "files and what was read from them", tag: "DOC", icon: "file", color: "#d97706" },
+  table: { title: "Tables", note: "uploaded and registered data", tag: "TBL", icon: "table", color: "#0f766e" },
+  view: { title: "Views", note: "built from other datasets", tag: "VIEW", icon: "layers", color: "#7c3aed" },
+}
+const LANE_ORDER = ["document", "table", "view"]
+const laneOf = (n) => (n.origin === "view" ? "view" : n.kind === "unstructured" ? "document" : "table")
 
 const GROUPS = {
-  join: { label: "Joins", color: "var(--accent)" },
+  join: { label: "Joins", color: "#0f766e" },
   copy: { label: "Duplicates and versions", color: "#d97706" },
   shape: { label: "Same or similar columns", color: "#2563eb" },
   text: { label: "Documents and mentions", color: "#7c3aed" },
-  conflict: { label: "Type conflicts", color: "var(--danger)" },
+  conflict: { label: "Type conflicts", color: "#c2410c" },
 }
 const KIND_GROUP = {
   foreign_key: "join",
@@ -226,9 +241,94 @@ const KIND_GROUP = {
   mentions: "text",
   similar_document: "text",
 }
-const WIDTH = 860
+const DIRECTED = new Set(["foreign_key", "mentions"])
+const WEAK = new Set(["similar", "same_schema"])
+const W = 960
+const LANE_GAP = 74
+const PAD = 14
+const GUTTER = 46
+const HEAD = 58
+const CARD_H = 60
+const CARD_GAP = 14
+
 const pairKey = (e) => [e.a.dataset_id, e.b.dataset_id].sort().join("|")
 const shorten = (text, size) => (text.length > size ? text.slice(0, size - 1) + "…" : text)
+const subtitle = (n) => {
+  if (n.origin === "view") return "A view over other tables"
+  if (n.kind === "unstructured") return n.tables ? `Document · ${n.tables} extracted tables` : "Document"
+  const parts = [`${n.tables || 1} table${n.tables === 1 || !n.tables ? "" : "s"}`]
+  if (n.rows) parts.push(`${n.rows.toLocaleString()} rows`)
+  return parts.join(" · ")
+}
+
+// Datasets sit in lanes by what they are, in the order that keeps links short; each pair gets one connector with
+// its own entry point on the card, so lines never pile onto one spot.
+function plan(nodes, pairs) {
+  const lanes = LANE_ORDER.filter((id) => nodes.some((n) => laneOf(n) === id))
+  const degree = {}
+  for (const p of pairs) for (const id of [p.a, p.b]) degree[id] = (degree[id] || 0) + 1
+  const order = Object.fromEntries(lanes.map((id) => [id, nodes.filter((n) => laneOf(n) === id).sort((x, y) => (degree[y.id] || 0) - (degree[x.id] || 0) || x.name.localeCompare(y.name))]))
+  const laneIndex = Object.fromEntries(lanes.map((id, i) => [id, i]))
+  const laneOfId = Object.fromEntries(nodes.map((n) => [n.id, laneOf(n)]))
+  for (let sweep = 0; sweep < 4; sweep++) {
+    const slot = {}
+    for (const id of lanes) order[id].forEach((n, i) => (slot[n.id] = order[id].length > 1 ? i / (order[id].length - 1) : 0.5))
+    for (const id of lanes) {
+      const score = (n) => {
+        const others = pairs.filter((p) => (p.a === n.id || p.b === n.id) && laneOfId[p.a] !== laneOfId[p.b]).map((p) => slot[p.a === n.id ? p.b : p.a])
+        return others.length ? others.reduce((sum, v) => sum + v, 0) / others.length : slot[n.id]
+      }
+      order[id] = order[id].map((n, i) => ({ n, s: score(n), i })).sort((x, y) => x.s - y.s || x.i - y.i).map((item) => item.n)
+    }
+  }
+  const laneW = Math.min(420, (W - (lanes.length - 1) * LANE_GAP) / lanes.length)
+  const x0 = (W - (lanes.length * laneW + (lanes.length - 1) * LANE_GAP)) / 2
+  const rows = Math.max(...lanes.map((id) => order[id].length))
+  const height = HEAD + rows * (CARD_H + CARD_GAP) + PAD
+  const boxes = {}
+  lanes.forEach((id, li) => {
+    const x = x0 + li * (laneW + LANE_GAP)
+    order[id].forEach((n, i) => (boxes[n.id] = { x: x + PAD, y: HEAD + i * (CARD_H + CARD_GAP), w: laneW - 2 * PAD - GUTTER, h: CARD_H, lane: id }))
+  })
+  const frames = lanes.map((id, li) => ({ id, x: x0 + li * (laneW + LANE_GAP), w: laneW }))
+
+  const ends = []
+  const connectors = pairs.map((p) => {
+    const first = boxes[p.a]
+    const second = boxes[p.b]
+    const directed = DIRECTED.has(p.best.kind)
+    const [source, target] = directed ? [p.best.a.dataset_id, p.best.b.dataset_id] : laneIndex[first.lane] <= laneIndex[second.lane] ? [p.a, p.b] : [p.b, p.a]
+    const same = boxes[source].lane === boxes[target].lane
+    const sides = same ? ["R", "R"] : laneIndex[boxes[source].lane] < laneIndex[boxes[target].lane] ? ["R", "L"] : ["L", "R"]
+    const item = { pair: p, source, target, sides, directed, same }
+    ends.push({ item, which: 0, id: source, side: sides[0], other: target }, { item, which: 1, id: target, side: sides[1], other: source })
+    return item
+  })
+  const bySide = new Map()
+  for (const end of ends) {
+    const key = `${end.id}|${end.side}`
+    if (!bySide.has(key)) bySide.set(key, [])
+    bySide.get(key).push(end)
+  }
+  for (const list of bySide.values()) {
+    list.sort((x, y) => boxes[x.other].y - boxes[y.other].y)
+    list.forEach((end, i) => {
+      const box = boxes[end.id]
+      const y = box.y + 12 + ((i + 0.5) / list.length) * (box.h - 24)
+      end.item[end.which === 0 ? "from" : "to"] = { x: end.side === "R" ? box.x + box.w : box.x, y, side: end.side }
+    })
+  }
+  for (const c of connectors) {
+    const { from, to } = c
+    const dir = (side) => (side === "R" ? 1 : -1)
+    const reach = c.same ? 24 + Math.min(26, Math.abs(to.y - from.y) / 6) : Math.max(30, Math.abs(to.x - from.x) / 2)
+    const p1 = { x: from.x + dir(from.side) * reach * (c.same ? 1.4 : 1), y: from.y }
+    const p2 = { x: to.x + dir(to.side) * reach * (c.same ? 1.4 : 1), y: to.y }
+    c.d = `M ${from.x},${from.y} C ${p1.x},${p1.y} ${p2.x},${p2.y} ${to.x},${to.y}`
+    c.mid = { x: (from.x + 3 * p1.x + 3 * p2.x + to.x) / 8, y: (from.y + to.y) / 2 }
+  }
+  return { frames, boxes, connectors, height, laneW }
+}
 
 function Graph({ nodes, edges, selected, pair, onSelect, onPair }) {
   const [hover, setHover] = useState("")
@@ -240,29 +340,30 @@ function Graph({ nodes, edges, selected, pair, onSelect, onPair }) {
       item.edges.push(e)
       pairs.set(key, item)
     }
-    for (const item of pairs.values()) {
+    const list = [...pairs.values()]
+    for (const item of list) {
       item.edges.sort((x, y) => y.confidence - x.confidence)
       item.best = item.edges[0]
       item.confirmed = item.edges.some((e) => e.status === "confirmed")
     }
     const degree = {}
     const neighbours = {}
-    for (const p of pairs.values()) {
+    for (const p of list) {
       for (const [x, y] of [[p.a, p.b], [p.b, p.a]]) {
         degree[x] = (degree[x] || 0) + 1
         ;(neighbours[x] ||= new Set()).add(y)
       }
     }
     const used = nodes.filter((n) => degree[n.id])
-    const { pos, height } = layout(used, [...pairs.values()], WIDTH)
-    return { pairs: [...pairs.values()], used, pos, height, degree, neighbours }
+    return { list, used, degree, neighbours, ...(used.length ? plan(used, list) : {}) }
   }, [nodes, edges])
 
-  if (!model.used.length) return <p className="hint">No links match. Upload related files and they appear here.</p>
-  const { pairs, used, pos, height, degree, neighbours } = model
+  if (!model.used.length) return <p className="hint">No links to show. Upload related files and they appear here.</p>
+  const { list, used, degree, neighbours, frames, boxes, connectors, height } = model
   const focus = hover || selected
   const near = (id) => !focus || id === focus || neighbours[focus]?.has(id)
-  const groupsPresent = [...new Set(pairs.map((p) => KIND_GROUP[p.best.kind] || "shape"))]
+  const groupsPresent = [...new Set(list.map((p) => KIND_GROUP[p.best.kind] || "shape"))]
+  const byId = Object.fromEntries(used.map((n) => [n.id, n]))
 
   return (
     <>
@@ -278,51 +379,98 @@ function Graph({ nodes, edges, selected, pair, onSelect, onPair }) {
         <li>
           <span className="swatch solid" /> Confirmed
         </li>
-        <li className="hint">Click a dataset or a line to filter the list below.</li>
+        <li>Arrow: reads from, refers to</li>
+        <li className="hint">Click a dataset or a connector to filter the list below.</li>
       </ul>
-      <svg className="graph" viewBox={`0 0 ${WIDTH} ${height}`} role="img" aria-label="Relationship graph">
-        {pairs.map((p) => {
-          const a = pos[p.a]
-          const b = pos[p.b]
+      <svg className="graph lanes" viewBox={`-10 -6 ${W + 20} ${height + 12}`} role="img" aria-label="Relationship graph">
+        <defs>
+          {Object.entries(GROUPS).map(([id, g]) => (
+            <marker key={id} id={`arrow-${id}`} viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" style={{ fill: g.color }} />
+            </marker>
+          ))}
+        </defs>
+        {frames.map((frame) => {
+          const lane = LANES[frame.id]
+          return (
+            <g key={frame.id} className="lane">
+              <rect x={frame.x} y={0} width={frame.w} height={height} rx={16} style={{ stroke: lane.color, fill: lane.color }} className="lane-box" />
+              <text x={frame.x + PAD + 2} y={26} className="lane-title">
+                {lane.title}
+              </text>
+              <text x={frame.x + PAD + 2} y={43} className="lane-note">
+                {lane.note}
+              </text>
+              <g transform={`translate(${frame.x + frame.w - PAD - 44},12)`}>
+                <rect width={44} height={18} rx={9} style={{ fill: lane.color }} />
+                <text x={22} y={13} textAnchor="middle" className="tag">
+                  {lane.tag}
+                </text>
+              </g>
+            </g>
+          )
+        })}
+        {connectors.map((c) => {
+          const p = c.pair
           const group = GROUPS[KIND_GROUP[p.best.kind] || "shape"]
           const on = (!focus || p.a === focus || p.b === focus) && (!pair || pair === p.key)
           const chosen = pair === p.key
+          const label = `${c.same ? "" : `${KIND_LABEL[p.best.kind] || p.best.kind} `}${pct(p.best.confidence)}${p.edges.length > 1 ? ` +${p.edges.length - 1}` : ""}`
+          const showLabel = on && (chosen || hover === p.a || hover === p.b || selected === p.a || selected === p.b || (!c.same && list.length <= 10))
+          const arrow = c.directed ? { markerEnd: `url(#arrow-${KIND_GROUP[p.best.kind] || "shape"})` } : {}
           return (
             <g key={p.key} className={`pair ${on ? "" : "dim"}`} onClick={() => onPair(chosen ? "" : p.key)} style={{ cursor: "pointer" }}>
-              <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="hit" />
-              <line
-                x1={a.x}
-                y1={a.y}
-                x2={b.x}
-                y2={b.y}
-                className={`edge ${p.confirmed ? "confirmed" : "suggested"} ${chosen ? "chosen" : ""}`}
-                stroke={group.color}
-                strokeWidth={group === GROUPS.shape ? 1.5 : 2 + p.best.confidence * 3}
-                strokeOpacity={chosen ? 1 : 0.35 + p.best.confidence * 0.6}
+              <path d={c.d} className="hit" />
+              <path
+                d={c.d}
+                className={`edge ${p.confirmed ? "confirmed" : "suggested"}`}
+                {...arrow}
+                style={{ stroke: group.color }}
+                strokeWidth={chosen ? 4.5 : group === GROUPS.shape ? 1.75 : 2 + p.best.confidence * 2}
+                strokeOpacity={chosen ? 1 : 0.4 + p.best.confidence * 0.55}
               />
-              <EdgeLabel a={a} b={b} pair={p} show={on && (chosen || hover === p.a || hover === p.b || pairs.length <= 8)} />
+              {showLabel ? (
+                <g className="edge-label" transform={`translate(${c.mid.x},${c.mid.y})`}>
+                  <rect x={-(label.length * 3.3 + 8)} y={-10} width={label.length * 6.6 + 16} height={20} rx={10} />
+                  <text textAnchor="middle" y={4}>
+                    {label}
+                  </text>
+                </g>
+              ) : null}
               <title>{p.edges.map((e) => `${KIND_LABEL[e.kind] || e.kind} · ${pct(e.confidence)}`).join("\n")}</title>
             </g>
           )
         })}
         {used.map((n) => {
-          const p = pos[n.id]
-          const color = NODE_COLORS[n.origin === "view" ? "view" : n.kind] || NODE_COLORS.structured
-          const radius = 8 + Math.min(8, (degree[n.id] || 0) * 1.5) + (selected === n.id ? 2 : 0)
+          const box = boxes[n.id]
+          const lane = LANES[box.lane]
           return (
             <g
               key={n.id}
-              transform={`translate(${p.x},${p.y})`}
-              className={`node ${selected === n.id ? "on" : ""} ${near(n.id) ? "" : "dim"}`}
+              transform={`translate(${box.x},${box.y})`}
+              className={`card ${selected === n.id ? "on" : ""} ${near(n.id) ? "" : "dim"}`}
               onClick={() => onSelect(n.id)}
               onMouseEnter={() => setHover(n.id)}
               onMouseLeave={() => setHover("")}
               style={{ cursor: "pointer" }}
             >
-              <circle r={radius} fill={color} />
-              <text y={radius + 15} textAnchor="middle">
-                {shorten(n.name, 30)}
+              <rect width={box.w} height={box.h} rx={10} style={{ stroke: lane.color }} className="card-box" />
+              <circle cx={24} cy={box.h / 2} r={15} style={{ fill: lane.color }} opacity={0.14} />
+              <g transform={`translate(${24 - 9},${box.h / 2 - 9}) scale(0.75)`} style={{ stroke: lane.color }} className="card-icon">
+                <path d={ICONS[lane.icon]} />
+              </g>
+              <text x={48} y={25} className="card-name">
+                {shorten(n.name, Math.max(10, Math.floor((box.w - 100) / 7.4)))}
               </text>
+              <text x={48} y={43} className="card-sub">
+                {shorten(subtitle(byId[n.id]), Math.floor((box.w - 56) / 6))}
+              </text>
+              <g transform={`translate(${box.w - 38},-8)`}>
+                <rect width={32} height={16} rx={8} style={{ fill: lane.color }} />
+                <text x={16} y={11.5} textAnchor="middle" className="tag small">
+                  {degree[n.id]}
+                </text>
+              </g>
               <title>{`${n.name}\n${degree[n.id]} connected dataset${degree[n.id] === 1 ? "" : "s"}`}</title>
             </g>
           )
@@ -330,122 +478,6 @@ function Graph({ nodes, edges, selected, pair, onSelect, onPair }) {
       </svg>
     </>
   )
-}
-
-function EdgeLabel({ a, b, pair, show }) {
-  if (!show) return null
-  const text = `${KIND_LABEL[pair.best.kind] || pair.best.kind} ${pct(pair.best.confidence)}${pair.edges.length > 1 ? ` +${pair.edges.length - 1}` : ""}`
-  const x = (a.x + b.x) / 2
-  const y = (a.y + b.y) / 2
-  const width = text.length * 6.4 + 14
-  return (
-    <g className="edge-label" transform={`translate(${x},${y})`}>
-      <rect x={-width / 2} y={-10} width={width} height={20} rx={10} />
-      <text textAnchor="middle" y={4}>
-        {text}
-      </text>
-    </g>
-  )
-}
-
-// Each group of connected datasets is laid out on its own (a Fruchterman-Reingold pass with a fixed start, so the picture is
-// the same every time), then the groups are packed side by side.
-function layout(nodes, pairs, width) {
-  const index = new Map(nodes.map((n, i) => [n.id, i]))
-  const parent = nodes.map((_, i) => i)
-  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])))
-  for (const p of pairs) parent[find(index.get(p.a))] = find(index.get(p.b))
-  const groups = new Map()
-  nodes.forEach((n, i) => {
-    const root = find(i)
-    if (!groups.has(root)) groups.set(root, [])
-    groups.get(root).push(n)
-  })
-  const parts = [...groups.values()].sort((x, y) => y.length - x.length)
-  const alone = parts.length === 1
-  const placed = parts.map((members) => {
-    const n = members.length
-    const w = alone ? width : n === 1 ? 240 : n === 2 ? 440 : Math.min(width, Math.round(180 * Math.sqrt(n) + 140))
-    const h = n === 1 ? 110 : n === 2 ? 150 : Math.max(280, Math.min(640, Math.round(w * 0.62)))
-    const ids = new Set(members.map((m) => m.id))
-    return { members, w, h, pos: arrange(members, pairs.filter((p) => ids.has(p.a) && ids.has(p.b)), w, h) }
-  })
-  const pos = {}
-  let x = 0
-  let y = 0
-  let row = 0
-  for (const part of placed) {
-    if (x > 0 && x + part.w > width) {
-      x = 0
-      y += row + 10
-      row = 0
-    }
-    for (const [id, p] of Object.entries(part.pos)) pos[id] = { x: p.x + x, y: p.y + y }
-    x += part.w + 10
-    row = Math.max(row, part.h)
-  }
-  return { pos, height: y + row }
-}
-
-function arrange(nodes, pairs, w, h) {
-  const out = {}
-  if (nodes.length === 1) return { [nodes[0].id]: { x: w / 2, y: h / 2 - 10 } }
-  if (nodes.length === 2) return { [nodes[0].id]: { x: w * 0.22, y: h / 2 - 10 }, [nodes[1].id]: { x: w * 0.78, y: h / 2 - 10 } }
-  const mx = 70
-  const top = 36
-  const bottom = 46
-  nodes.forEach((n, i) => {
-    const angle = (2 * Math.PI * i) / nodes.length
-    out[n.id] = { x: w / 2 + Math.cos(angle) * (w / 2 - mx), y: (top + h - bottom) / 2 + Math.sin(angle) * ((h - top - bottom) / 2) }
-  })
-  const k = Math.sqrt((w * h) / nodes.length) * 0.9
-  const steps = 300
-  for (let step = 0; step < steps; step++) {
-    const move = Object.fromEntries(nodes.map((n) => [n.id, { x: 0, y: 0 }]))
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = out[nodes[i].id]
-        const b = out[nodes[j].id]
-        const dx = a.x - b.x || 0.01
-        const dy = a.y - b.y || 0.01
-        const d = Math.max(1, Math.hypot(dx, dy))
-        const push = (k * k) / d
-        move[nodes[i].id].x += (dx / d) * push
-        move[nodes[i].id].y += (dy / d) * push
-        move[nodes[j].id].x -= (dx / d) * push
-        move[nodes[j].id].y -= (dy / d) * push
-      }
-    }
-    for (const p of pairs) {
-      const a = out[p.a]
-      const b = out[p.b]
-      const dx = b.x - a.x
-      const dy = b.y - a.y
-      const d = Math.max(1, Math.hypot(dx, dy))
-      const pull = ((d * d) / k) * (0.5 + p.best.confidence)
-      move[p.a].x += (dx / d) * pull
-      move[p.a].y += (dy / d) * pull
-      move[p.b].x -= (dx / d) * pull
-      move[p.b].y -= (dy / d) * pull
-    }
-    const temperature = (w / 8) * (1 - step / steps) + 0.5
-    for (const n of nodes) {
-      const m = move[n.id]
-      const size = Math.max(1, Math.hypot(m.x, m.y))
-      const p = out[n.id]
-      p.x = Math.min(w - mx, Math.max(mx, p.x + (m.x / size) * Math.min(size, temperature)))
-      p.y = Math.min(h - bottom, Math.max(top, p.y + (m.y / size) * Math.min(size, temperature)))
-    }
-  }
-  const xs = nodes.map((n) => out[n.id].x)
-  const ys = nodes.map((n) => out[n.id].y)
-  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
-  for (const n of nodes) {
-    const p = out[n.id]
-    p.x = x1 > x0 ? mx + ((p.x - x0) / (x1 - x0)) * (w - 2 * mx) : w / 2
-    p.y = y1 > y0 ? top + ((p.y - y0) / (y1 - y0)) * (h - top - bottom) : (top + h - bottom) / 2
-  }
-  return out
 }
 
 function Collections({ items, onChange }) {

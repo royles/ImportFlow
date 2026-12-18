@@ -9,7 +9,7 @@ export function Field({ label, hint, children, group = false }) {
   )
 }
 
-const ICONS = {
+export const ICONS = {
   send: "M12 19V5M5 12l7-7 7 7",
   stop: "M7 7h10v10H7z",
   attach: "M21 11.5l-8.6 8.6a5 5 0 01-7-7l8.6-8.6a3.3 3.3 0 014.7 4.7l-8.6 8.6a1.7 1.7 0 01-2.4-2.4l7.9-7.9",
