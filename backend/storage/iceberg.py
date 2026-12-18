@@ -92,7 +92,7 @@ def _icebergable(table: pa.Table) -> pa.Table:
     return table.cast(pa.schema(fields))
 
 
-def write(cat, ns: str, name: str, data: pa.Table, mode: str) -> dict:
+def write(cat, ns: str, name: str, data: pa.Table, mode: str, properties: dict | None = None) -> dict:
     """Write `data` as table `ns.name`: create (new), replace (overwrite) or append. Returns where it went."""
     from pyiceberg.exceptions import NoSuchTableError
 
@@ -127,6 +127,9 @@ def write(cat, ns: str, name: str, data: pa.Table, mode: str) -> dict:
                 raise BadRequest(f"The new rows do not fit the existing table: {str(exc).splitlines()[0][:200]}") from exc
             table = cat.load_table(identifier)
             table.append(_align(data, table))
+        if properties:
+            with table.transaction() as tx:
+                tx.set_properties(properties)
         table = cat.load_table(identifier)
     except BadRequest:
         raise

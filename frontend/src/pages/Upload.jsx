@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react"
 import { api, uploadFile } from "../api"
 import { bytes, Confidence, DataTable, Field, Icon, KindBadge, pct, Sharing } from "../components"
+import Interpretation from "./Interpretation"
 
 const STEPS = ["Detected", "Columns & rules", "Save"]
 
@@ -145,7 +146,8 @@ function planFrom(analysis) {
   return {
     sheets: (analysis.sheets || []).map((sheet) => ({ ...sheet, columns: sheet.columns.map((c) => ({ ...c })), rules: [] })),
     name: analysis.suggestions?.name || "",
-    description: "",
+    description: analysis.suggestions?.description || "",
+    suggested: analysis.suggestions?.description || "",
     tags: "",
     visibility: "private",
     mode: "create",
@@ -185,7 +187,11 @@ function Review({ item, meta, user, onPatch }) {
     setError("")
     try {
       const upload = await api.analyse(item.upload.id, { ...(analysis.options || {}), ...options })
-      onPatch((current) => ({ upload, plan: { ...planFrom(upload.analysis), name: current.plan.name, description: current.plan.description } }))
+      onPatch((current) => {
+        const fresh = planFrom(upload.analysis)
+        const edited = current.plan.description !== current.plan.suggested
+        return { upload, plan: { ...fresh, name: current.plan.name, description: edited ? current.plan.description : fresh.description } }
+      })
     } catch (err) {
       setError(err.message)
     } finally {
@@ -278,6 +284,14 @@ function Detected({ analysis, plan, setPlan, busy, onRedetect }) {
   const [delimiter, setDelimiter] = useState(analysis.options?.delimiter || "")
   const identical = analysis.suggestions?.identical || []
   const targets = analysis.suggestions?.append_targets || []
+  const [ai, setAi] = useState(null)
+  useEffect(() => {
+    api
+      .aiStatus()
+      .then((status) => setAi(status.purposes?.table_structure || null))
+      .catch(() => setAi(null))
+  }, [])
+  const useAi = analysis.options?.use_ai !== false
 
   function setHeader(sheet, value) {
     const row = Number(value) - 1
@@ -347,6 +361,14 @@ function Detected({ analysis, plan, setPlan, busy, onRedetect }) {
               </button>
             </div>
           ) : null}
+          {ai?.enabled ? (
+            <label className="check ai-toggle" title={ai.sends}>
+              <input type="checkbox" checked={useAi} disabled={busy} onChange={() => onRedetect({ use_ai: !useAi })} />
+              <span>
+                Let <strong>{ai.model}</strong> read the top of the file <small className="hint">Sends: {ai.sends}</small>
+              </span>
+            </label>
+          ) : null}
           <h3>{plan.sheets.length > 1 ? `${plan.sheets.length} sheets` : "Table"}</h3>
           <ul className="sheets">
             {plan.sheets.map((sheet, index) => (
@@ -377,6 +399,7 @@ function Detected({ analysis, plan, setPlan, busy, onRedetect }) {
                   <Confidence value={sheet.header_confidence} />
                 </label>
                 {sheet.notes?.length ? <span className="hint">{sheet.notes.join(" ")}</span> : null}
+                {sheet.interpretation ? <Interpretation info={sheet.interpretation} ai={ai} busy={busy} onAgain={() => onRedetect({ reinterpret: true })} /> : null}
               </li>
             ))}
           </ul>
@@ -618,7 +641,7 @@ function SaveStep({ analysis, plan, setPlan, user }) {
             <input value={plan.name} onChange={(event) => setPlan({ name: event.target.value })} maxLength={120} />
           </Field>
           <Field label="Description" hint="Helps people and agents in ChartFlow and DocFlow find it.">
-            <textarea rows={2} value={plan.description} onChange={(event) => setPlan({ description: event.target.value })} maxLength={2000} />
+            <textarea rows={2} placeholder="Optional" value={plan.description} onChange={(event) => setPlan({ description: event.target.value })} maxLength={2000} />
           </Field>
           <Field label="Tags" hint="Comma-separated.">
             <input value={plan.tags} onChange={(event) => setPlan({ tags: event.target.value })} />

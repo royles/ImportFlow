@@ -35,7 +35,8 @@ def public(conn, dataset: dict, detail: bool = False) -> dict:
         "filename": version["filename"] if version else "",
         "tables": [{"name": t["name"], "sheet": t.get("sheet", ""), "rows": t.get("rows", 0), "identifier": t.get("identifier", ""),
                     "location": t.get("location", ""), "metadata_location": t.get("metadata_location", ""),
-                    "snapshot_id": t.get("snapshot_id"), "metadata": bool(t.get("metadata")), "columns": t.get("columns", []), "cdw": t.get("cdw")} for t in tables],
+                    "snapshot_id": t.get("snapshot_id"), "metadata": bool(t.get("metadata")), "columns": t.get("columns", []), "cdw": t.get("cdw"),
+                    "source_metadata": t.get("source_metadata") or {}} for t in tables],
         "can_edit": _can_edit(conn, dataset), **_counts(conn, dataset["id"]),
     }
     if version and dataset["kind"] == "unstructured":

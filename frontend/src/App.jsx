@@ -10,6 +10,7 @@ import Datasets from "./pages/Datasets"
 import Inbox from "./pages/Inbox"
 import Links from "./pages/Links"
 import Login from "./pages/Login"
+import Models from "./pages/Models"
 import Query from "./pages/Query"
 import Upload from "./pages/Upload"
 
@@ -17,7 +18,7 @@ function readRoute() {
   const hash = (window.location.hash.replace(/^#/, "") || "/").split("?")[0]
   const dataset = hash.match(/^\/datasets\/([^/]+)$/)
   if (dataset) return { name: "dataset", id: decodeURIComponent(dataset[1]) }
-  for (const name of ["upload", "datasets", "documents", "inbox", "links", "query", "connections", "agents", "access", "audit"]) {
+  for (const name of ["upload", "datasets", "documents", "inbox", "links", "query", "connections", "models", "agents", "access", "audit"]) {
     if (hash === `/${name}`) return { name }
   }
   return { name: "home" }
@@ -80,7 +81,7 @@ function Workspace({ user, auth, onSignOut }) {
     ["links", "link", "Links & collections"],
     ["query", "code", "Query"],
   ]
-  const foot = [admin ? ["connections", "cloud", "Connections"] : null, admin ? ["audit", "history", "Audit log"] : null, ["agents", "plug", "Agents & services"], ["access", "gear", "Access"]].filter(Boolean)
+  const foot = [admin ? ["connections", "cloud", "Connections"] : null, admin ? ["models", "cpu", "AI models"] : null, admin ? ["audit", "history", "Audit log"] : null, ["agents", "plug", "Agents & services"], ["access", "gear", "Access"]].filter(Boolean)
   const [datasetKind, setDatasetKind] = useState("")
   useEffect(() => {
     const onKind = (event) => setDatasetKind(event.detail)
@@ -137,6 +138,7 @@ function Workspace({ user, auth, onSignOut }) {
           {route.name === "links" ? <Links /> : null}
           {route.name === "query" ? <Query /> : null}
           {route.name === "connections" && admin ? <Connections /> : null}
+          {route.name === "models" && admin ? <Models /> : null}
           {route.name === "audit" && admin ? <Audit /> : null}
           {route.name === "agents" ? <Agents /> : null}
           {route.name === "access" ? <Access user={user} /> : null}

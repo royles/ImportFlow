@@ -4,9 +4,9 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-from backend import infer
+from backend import interpret
 from backend.errors import BadRequest
-from backend.formats import STRUCTURED, Handler, Sheet
+from backend.formats import STRUCTURED, Handler, Sheet, describe_plan
 from backend.formats.textutil import cell_text, string_table
 from backend.settings import max_columns, max_rows_per_table
 
@@ -49,17 +49,16 @@ def _build(name: str, rows: list[list], options: dict, notes: list[str] | None =
         return None
     if width > max_columns():
         raise BadRequest(f"Sheet {name!r} has {width} columns; at most {max_columns()} are allowed.")
-    header_row, confidence = infer.detect_header(rows[:60])
-    chosen = (options.get("header_rows") or {}).get(name)
-    if chosen is not None:
-        header_row, confidence = int(chosen), 1.0
+    found = interpret.plan(name, [[cell_text(c) for c in row] for row in rows[:60]], options.get("filename") or "", options)
+    header_row, table_start = found["header_row"], found["table_start"]
     header = [cell_text(c) or "" for c in rows[header_row]] if header_row >= 0 else []
-    body = rows[header_row + 1:]
+    body = rows[header_row + 1:] if header_row >= 0 else rows[table_start:]
     limit = max_rows_per_table()
     truncated = len(body) > limit
     body = body[:limit]
-    return Sheet(name=name, table=string_table(body, width), header=header, header_row=header_row, header_confidence=confidence,
-                 total_rows=len(body), truncated=truncated, notes=list(notes or []) + ([f"Only the first {limit} rows were kept."] if truncated else []))
+    return Sheet(name=name, table=string_table(body, width), header=header, header_row=header_row, header_confidence=found["confidence"],
+                 total_rows=len(body), truncated=truncated, plan=found, table_start=table_start,
+                 notes=list(notes or []) + describe_plan(found) + ([f"Only the first {limit} rows were kept."] if truncated else []))
 
 
 def _wanted(name: str, options: dict) -> bool:

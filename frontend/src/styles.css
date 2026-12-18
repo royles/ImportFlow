@@ -1137,3 +1137,14 @@ tr.clickable { cursor: pointer; }
 }
 .columns-table select { min-width: 8.5rem; }
 .question-card > button.ghost { justify-self: start; }
+
+.interpretation { margin-top: 0.5rem; padding: 0.6rem 0.75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--sunken); display: grid; gap: 0.4rem; width: 100%; }
+.interpretation .row-head { align-items: center; gap: 0.5rem; }
+.meta-lines { border-collapse: collapse; font-size: 0.85rem; width: 100%; }
+.meta-lines td { padding: 0.15rem 0.5rem 0.15rem 0; vertical-align: top; }
+.meta-lines td.num { color: var(--muted); width: 2rem; text-align: right; }
+.ai-toggle { align-items: flex-start; margin: 0.5rem 0; }
+.ai-toggle small { display: block; }
+.source-meta { margin: 0.75rem 0 1rem; }
+.model-purposes select { min-width: 10rem; }
+.model-purposes td, .model-purposes th { padding: 0.35rem 0.6rem 0.35rem 0; text-align: left; vertical-align: top; }

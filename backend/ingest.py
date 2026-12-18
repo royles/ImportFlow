@@ -202,7 +202,7 @@ def _analyse_file(path: Path, filename: str, options: dict) -> dict:
         result["sheets"] = [{
             "name": sheet.name, "header_row": sheet.header_row, "header_confidence": sheet.header_confidence,
             "rows": sheet.total_rows, "truncated": sheet.truncated, "notes": sheet.notes, "include": True,
-            "columns": _columns(sheet), "preview": engine.rows_of(sheet.table, 20),
+            "columns": _columns(sheet), "preview": engine.rows_of(sheet.table, 20), "interpretation": _interpretation(sheet),
         } for sheet in sheets]
     else:
         extracted = handler.extract(path, options)
@@ -211,6 +211,14 @@ def _analyse_file(path: Path, filename: str, options: dict) -> dict:
     if kind != found["kind"]:
         result["kind_requested"] = kind
     return result
+
+
+def _interpretation(sheet: formats.Sheet) -> dict:
+    """What was read from the top of the sheet: where the table starts and the metadata lines above it."""
+    plan = sheet.plan or {}
+    return {"source": plan.get("source", ""), "model": plan.get("model", ""), "confidence": plan.get("confidence", 0), "table_start": sheet.table_start,
+            "header_row": sheet.header_row, "metadata": plan.get("metadata", []), "properties": plan.get("properties", {}), "title": plan.get("title", ""),
+            "summary": plan.get("summary", ""), "notes": plan.get("notes", [])}
 
 
 def _document_summary(extracted: dict) -> dict:
@@ -225,16 +233,23 @@ def _document_summary(extracted: dict) -> dict:
     }
 
 
+_CLIENT_OPTIONS = ("format", "delimiter", "header_rows", "header_row", "sheets", "kind", "use_ai")
+
+
 def analyse(upload_id: str, options: dict) -> dict:
     with db.connect() as conn:
         upload = _owned(conn, upload_id)
     if upload["status"] not in ("received", "analysed"):
         raise BadRequest("The upload is not complete yet.")
-    result = _analyse_file(_path(upload_id), upload["filename"], options)
+    # Plans (what a model or the rules made of the top of each table) are the server's: a client cannot supply them.
+    previous = (db.loads(upload["analysis"], {}) or {}).get("options", {}).get("plans", {})
+    kept = {k: v for k, v in options.items() if k in _CLIENT_OPTIONS}
+    found: dict = {}
+    result = _analyse_file(_path(upload_id), upload["filename"], {**kept, "plans": previous, "_plans_out": found, "reinterpret": bool(options.get("reinterpret"))})
     extracted = result.pop("_extracted", None)
     if extracted is not None:
         _path(upload_id, ".extract.json").write_text(json.dumps(extracted, default=str))
-    result["options"] = {k: v for k, v in options.items() if k in ("format", "delimiter", "header_rows", "header_row", "sheets", "kind")}
+    result["options"] = {**kept, "plans": found} if found else dict(kept)
     result["sha256"] = upload["sha256"]
     result["size"] = upload["size"]
     result["suggestions"] = _suggestions(upload, result)
@@ -253,7 +268,9 @@ def _suggestions(upload: dict, result: dict) -> dict:
         candidates = db.rows(conn, f"SELECT d.id, d.name, d.kind FROM datasets d WHERE d.kind = ? AND d.origin != 'view' AND {where} ORDER BY d.updated_at DESC LIMIT 200",
                              (result["kind"], *params))
     similar = [c for c in candidates if stem and stem in re.sub(r"[\d_\-\s.]+", " ", c["name"]).strip().lower()][:5]
-    return {"identical": same, "append_targets": similar, "name": Path(upload["filename"]).stem.replace("_", " ").strip()[:80] or "Dataset"}
+    first = (result.get("sheets") or [{}])[0].get("interpretation") or {}
+    return {"identical": same, "append_targets": similar, "name": Path(upload["filename"]).stem.replace("_", " ").strip()[:80] or "Dataset",
+            "description": describe_plan(first) if first else ""}
 
 
 # --- commit ---------------------------------------------------------------------------------
@@ -338,7 +355,7 @@ def _commit_structured(upload: dict, analysis: dict, payload: dict, mode: str, t
     path = _path(upload["id"])
     options = analysis.get("options") or {}
     handler = formats.get(analysis["format"])
-    sheets = {sheet.name: sheet for sheet in handler.read(path, {**options, "filename": upload["filename"]})}
+    sheets = {sheet.name: sheet for sheet in handler.read(path, {**options, "filename": upload["filename"], "frozen": True})}
     plans = {item["name"]: item for item in analysis["sheets"]}
     for item in payload.get("sheets") or []:
         if item.get("name") in plans:
@@ -361,6 +378,8 @@ def _commit_structured(upload: dict, analysis: dict, payload: dict, mode: str, t
 
     cat = connections.catalog_for(lakehouse)
     ns = connections.namespace_for(lakehouse)
+    if not target and not str(payload.get("description") or "").strip():
+        payload = {**payload, "description": _described(sheets, chosen)}
     with db.connect() as conn:
         dataset = target or _new_dataset(conn, payload, formats.STRUCTURED, lakehouse["id"], warehouse["id"], upload["filename"])
         previous = db.row(conn, "SELECT * FROM versions WHERE dataset_id = ? AND number = ?", (dataset["id"], dataset["current_version"]))
@@ -371,8 +390,9 @@ def _commit_structured(upload: dict, analysis: dict, payload: dict, mode: str, t
         for plan in chosen:
             data = typed_tables[plan["name"]]
             name = previous_tables[plan["name"]]["name"] if plan["name"] in previous_tables else table_name(dataset["slug"], plan["name"], multiple)
-            written = iceberg.write(cat, ns, name, data, mode if plan["name"] in previous_tables else "create")
-            entry = {"name": name, "sheet": plan["name"], **written, "lakehouse_id": lakehouse["id"],
+            source_metadata = _source_metadata(sheets[plan["name"]], upload["filename"])
+            written = iceberg.write(cat, ns, name, data, mode if plan["name"] in previous_tables else "create", _table_properties(source_metadata))
+            entry = {"name": name, "sheet": plan["name"], **written, "lakehouse_id": lakehouse["id"], "source_metadata": source_metadata,
                      "previous_snapshot_id": (previous_tables.get(plan["name"]) or {}).get("snapshot_id"),
                      "columns": [{"name": f.name, "type": str(f.type)} for f in data.schema]}
             if warehouse["type"] != "local":
@@ -398,6 +418,38 @@ def _commit_structured(upload: dict, analysis: dict, payload: dict, mode: str, t
     from backend import catalog
 
     return {"dataset": catalog.get_dataset(dataset["id"]), "version": version["number"], "conversion_failures": failures, "validation": validations}
+
+
+def _source_metadata(sheet: formats.Sheet, filename: str) -> dict:
+    """What the lines above the table said, and who read them, kept with the table."""
+    plan = sheet.plan or {}
+    lines = [{k: e[k] for k in ("row", "key", "value", "role") if e.get(k) not in (None, "")} for e in plan.get("metadata", [])]
+    if not lines and not plan.get("summary") and not plan.get("title"):
+        return {}
+    return {"file": filename[:200], "properties": plan.get("properties", {}), "lines": lines[:30], "title": plan.get("title", ""), "summary": plan.get("summary", ""),
+            "table_start_row": sheet.table_start + 1, "interpreted_by": plan.get("model") or plan.get("source", "")}
+
+
+def _table_properties(meta: dict) -> dict:
+    """Iceberg table properties from the source metadata, so engines reading the table see it too."""
+    out = {f"importflow.source.{k}": str(v)[:500] for k, v in (meta.get("properties") or {}).items()}
+    if meta.get("summary"):
+        out["importflow.summary"] = meta["summary"][:500]
+    return out
+
+
+def _described(sheets: dict, chosen: list) -> str:
+    """A description for a new dataset from what a model or the file's own lines said about its first table."""
+    return describe_plan(sheets[chosen[0]["name"]].plan or {})
+
+
+def describe_plan(plan: dict) -> str:
+    if plan.get("summary"):
+        return plan["summary"]
+    props = plan.get("properties") or {}
+    parts = [props.get("description") or props.get("title"), f"Source: {props['source']}" if props.get("source") else "",
+             f"Last updated: {props['last_updated']}" if props.get("last_updated") else ""]
+    return ". ".join(str(p) for p in parts if p)[:2000]
 
 
 def _check_columns(columns: list[dict], sheet: formats.Sheet) -> list[dict]:
