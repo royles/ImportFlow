@@ -9,7 +9,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from backend import access, audit, connections, db, engine, security
+from backend import access, audit, connections, db, engine, readcache, security
 from backend.errors import BadRequest, NotFound
 from backend.settings import staging_dir
 from backend.storage import iceberg
@@ -171,14 +171,31 @@ def _table(dataset_id: str, table: str = "") -> tuple[dict, dict]:
     return dataset, chosen
 
 
-def read_table(entry: dict, limit: int | None = None, snapshot_id: int | None = None) -> pa.Table:
+def cache_key(entry: dict) -> tuple[tuple, float] | None:
+    """What identifies this table's data in the read cache, and for how long it may be served."""
     if entry.get("registered") == "cdw":
-        lakehouse = None
+        return ("cdw", entry.get("connection_id"), entry.get("table")), readcache.LIVE_SECONDS
+    if entry.get("snapshot_id") and entry.get("lakehouse_id") and entry.get("identifier"):
+        return ("iceberg", entry["lakehouse_id"], entry["identifier"], entry["snapshot_id"]), readcache.TABLE_SECONDS
+    return None
+
+
+def read_table(entry: dict, limit: int | None = None, snapshot_id: int | None = None) -> pa.Table:
+    key = cache_key(entry) if snapshot_id is None else None
+    if key:
+        hit = readcache.get_table(key[0], limit)
+        if hit is not None:
+            return hit
+    if entry.get("registered") == "cdw":
         from backend import sources
 
-        return sources.read_registered(entry, limit)
-    lakehouse = connections.record(entry["lakehouse_id"])
-    return iceberg.read(connections.catalog_for(lakehouse), entry["identifier"], limit=limit, snapshot_id=snapshot_id)
+        data = sources.read_registered(entry, limit)
+    else:
+        lakehouse = connections.record(entry["lakehouse_id"])
+        data = iceberg.read(connections.catalog_for(lakehouse), entry["identifier"], limit=limit, snapshot_id=snapshot_id)
+    if key:
+        readcache.put_table(key[0], data, limit, ttl=key[1])
+    return data
 
 
 def preview(dataset_id: str, table: str = "", rows: int = 50) -> dict:

@@ -4,6 +4,8 @@ import { bytes, DataTable, Field, Icon, KindBadge, pct, SharingBadge, when } fro
 import { Entities } from "./Upload"
 import { LinkRow } from "./Links"
 
+const earlyPreviews = new Map()
+
 export default function Dataset({ id, user, admin }) {
   const [dataset, setDataset] = useState(null)
   const [tab, setTab] = useState("preview")
@@ -22,8 +24,9 @@ export default function Dataset({ id, user, admin }) {
     [id],
   )
   useEffect(() => {
+    earlyPreviews.set(id, api.preview(id, "", 100).catch(() => null))
     load()
-  }, [load])
+  }, [id, load])
 
   if (error && !dataset) return <main className="workspace"><p className="banner">{error}</p></main>
   if (!dataset) return null
@@ -124,11 +127,18 @@ function Preview({ dataset }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState("")
   useEffect(() => {
+    let current = true
     setData(null)
-    api
-      .preview(dataset.id, table, 100)
-      .then(setData)
-      .catch((err) => setError(err.message))
+    const early = earlyPreviews.get(dataset.id)
+    earlyPreviews.delete(dataset.id)
+    const wanted = early ? early.then((found) => (found && found.table === table ? found : null)) : Promise.resolve(null)
+    wanted
+      .then((found) => found || api.preview(dataset.id, table, 100))
+      .then((found) => current && setData(found))
+      .catch((err) => current && setError(err.message))
+    return () => {
+      current = false
+    }
   }, [dataset.id, table])
   return (
     <section className="panel">

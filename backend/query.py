@@ -15,7 +15,7 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
-from backend import catalog, connections, engine, sql_guard
+from backend import catalog, connections, engine, readcache, sql_guard
 from backend.errors import BadRequest
 from backend.settings import env_int, query_max_rows, query_timeout, sub_dir
 from backend.storage import iceberg
@@ -84,6 +84,11 @@ def run(sql: str, max_rows: int | None = None) -> dict:
                 needed.append(by_name[source])
         else:
             needed.append(item)
+    cache_key, ttl = _result_key(checked.sql, limit, needed, views)
+    if cache_key:
+        hit = readcache.get_result(cache_key)
+        if hit is not None:
+            return {**hit, "elapsed_ms": 0, "cached": True}
     folders = sorted({str(sub_dir("lakehouse"))})
     duck = engine.connect(folders)
     timer = threading.Timer(query_timeout(), duck.interrupt)
@@ -110,11 +115,26 @@ def run(sql: str, max_rows: int | None = None) -> dict:
         duck.close()
     if isinstance(result, pa.RecordBatchReader):
         result = result.read_all()
-    return {
+    answer = {
         "sql": checked.sql, "columns": [{"name": f.name, "type": str(f.type)} for f in result.schema], "rows": engine.rows_of(result, limit),
         "row_count": min(result.num_rows, limit), "limited": checked.limited and result.num_rows >= limit,
         "tables": [name for _, name in checked.tables], "elapsed_ms": int((time.time() - started) * 1000),
     }
+    if cache_key:
+        readcache.put_result(cache_key, answer, ttl=ttl)
+    return answer
+
+
+def _result_key(sql: str, limit: int, needed: list[dict], views: list[dict]) -> tuple[tuple | None, float | None]:
+    """A cache key for a query result, or none when any table it reads cannot be pinned to a snapshot."""
+    parts, ttl = [], None
+    for item in needed:
+        found = catalog.cache_key(item["entry"])
+        if found is None:
+            return None, None
+        parts.append((item["name"], found[0]))
+        ttl = found[1] if ttl is None else min(ttl, found[1])
+    return (sql, limit, scan_rows(), tuple(sorted(set(parts))), tuple(sorted(v["dataset"]["view_sql"] for v in views))), ttl
 
 
 def kind_of_type(arrow_type: str) -> str:
