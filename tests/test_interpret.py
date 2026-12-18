@@ -37,9 +37,9 @@ def clean(llm_server):
 
 @pytest.fixture
 def with_model(client, llm_server):
-    reply = client.post("/api/models", json={"name": "fake", "provider": "openai", "secrets": {"api_key": "k"},
-                                             "config": {"base_url": llm_server.url + "/v1", "model": "tiny", "internal": True}})
-    assert reply.status_code == 201
+    reply = client.put("/api/models", json={"openai": {"base_url": llm_server.url + "/v1", "internal": True, "api_key": "k"},
+                                            "llm": {"provider": "openai", "model": "tiny"}})
+    assert reply.status_code == 200, reply.text
     return reply.json()
 
 
@@ -97,7 +97,7 @@ def test_the_model_decides_and_its_reply_is_checked_against_the_rows(client, fil
     fake_llm.state["replies"].append(MODEL_ANSWER)
     analysed = upload(client, write(files, META + "".join(f"R{i},P,{i},1\n" for i in range(30))))
     info = sheet_of(analysed)["interpretation"]
-    assert info["source"] == "model" and info["model"] == "fake" and info["table_start"] == 4
+    assert info["source"] == "model" and info["model"] == "tiny" and info["table_start"] == 4
     assert info["properties"]["source"] == "Acme CRM export" and info["properties"]["last_updated"] == "2026-11-30"
     sent = fake_llm.state["requests"][0]
     prompt = json.loads(sent["body"]["messages"][1]["content"])
@@ -118,7 +118,7 @@ def test_saving_uses_what_was_read_without_asking_again(client, files, with_mode
     assert dataset["description"] == MODEL_ANSWER["summary"]
     table = dataset["tables"][0]
     assert table["source_metadata"]["properties"]["source"] == "Acme CRM export" and table["source_metadata"]["table_start_row"] == 5
-    assert table["source_metadata"]["interpreted_by"] == "fake"
+    assert table["source_metadata"]["interpreted_by"] == "tiny"
     manifest = client.get("/api/contract/manifest").json()
     entry = next(d for d in manifest["datasets"] if d["id"] == dataset["id"])
     assert entry["tables"][0]["source_metadata"]["properties"]["last_updated"] == "2026-11-30"

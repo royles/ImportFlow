@@ -523,43 +523,20 @@ def ai_status() -> dict:
 
 
 @app.get("/api/models")
-def models_list() -> dict:
-    return {"models": models.list_models(), "uses": models.uses()}
+def models_get() -> dict:
+    return models.public()
 
 
-@app.get("/api/models/presets")
-def models_presets() -> dict:
-    return models.presets()
+@app.put("/api/models")
+def models_put(payload: dict) -> dict:
+    return _call(lambda: models.save_update(payload))
 
 
-@app.put("/api/models/uses")
-def models_set_uses(payload: dict) -> dict:
-    return {"uses": _call(lambda: models.set_uses(payload))}
-
-
-@app.post("/api/models", status_code=201)
-def models_create(payload: dict) -> dict:
-    return _call(lambda: models.create(payload))
-
-
-@app.get("/api/models/{model_id}")
-def models_get(model_id: str) -> dict:
-    return _call(lambda: models.get(model_id))
-
-
-@app.patch("/api/models/{model_id}")
-def models_update(model_id: str, payload: dict) -> dict:
-    return _call(lambda: models.update(model_id, payload))
-
-
-@app.delete("/api/models/{model_id}", status_code=204)
-def models_delete(model_id: str) -> None:
-    _call(lambda: models.delete(model_id))
-
-
-@app.post("/api/models/{model_id}/test")
-def models_test(model_id: str) -> dict:
-    return _call(lambda: llm.test(model_id))
+@app.post("/api/models/test")
+def models_test(payload: dict) -> dict:
+    role = str(payload.get("role", ""))
+    settings = payload.get("settings")
+    return _call(lambda: llm.test(role, settings if isinstance(settings, dict) else {}))
 
 
 # --- connections (admin) --------------------------------------------------------------------

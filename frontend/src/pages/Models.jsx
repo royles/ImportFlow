@@ -1,244 +1,120 @@
-import { useCallback, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { api } from "../api"
-import { Field, Icon, when } from "../components"
+import { Field } from "../components"
 
-const SECRET_LABEL = { api_key: "API key", access_key_id: "Access key ID", secret_access_key: "Secret access key", session_token: "Session token" }
+const ROLES = [
+  {
+    id: "llm",
+    title: "LLM",
+    providers: [
+      ["none", "None"],
+      ["bedrock", "Amazon Bedrock"],
+      ["openai", "OpenAI client API"],
+    ],
+    blurb: "The primary model. Reads the top of table files and answers any other text question. With none, the rules are used.",
+  },
+  {
+    id: "vision",
+    title: "Vision model (OCR)",
+    providers: [
+      ["same", "Same as the LLM"],
+      ["none", "None"],
+      ["bedrock", "Amazon Bedrock"],
+      ["openai", "OpenAI client API"],
+    ],
+    blurb: "Reads scanned pages and images. It must accept images; not every LLM does.",
+  },
+  {
+    id: "speech",
+    title: "Speech-to-text model",
+    providers: [
+      ["none", "None"],
+      ["openai", "OpenAI client API"],
+    ],
+    blurb: "Turns voice snippets into text. Needs a server with the /audio/transcriptions endpoint, such as Whisper.",
+  },
+]
+
+const SUGGESTIONS = {
+  llm: {
+    bedrock: ["anthropic.claude-sonnet-4-5-20250929-v1:0", "us.anthropic.claude-3-5-haiku-20241022-v1:0", "amazon.nova-pro-v1:0"],
+    openai: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o-mini"],
+  },
+  vision: {
+    bedrock: ["anthropic.claude-sonnet-4-5-20250929-v1:0", "amazon.nova-pro-v1:0"],
+    openai: ["gpt-4.1", "gpt-4o"],
+  },
+  speech: { openai: ["whisper-1", "gpt-4o-mini-transcribe"] },
+}
+
+const EMPTY_SECRETS = { access_key_id: "", secret_access_key: "", session_token: "", api_key: "" }
 
 export default function Models() {
-  const [data, setData] = useState(null)
-  const [presets, setPresets] = useState(null)
-  const [editing, setEditing] = useState(null)
+  const [saved, setSaved] = useState(null)
+  const [draft, setDraft] = useState(null)
+  const [secrets, setSecrets] = useState(EMPTY_SECRETS)
+  const [clear, setClear] = useState([])
+  const [results, setResults] = useState({})
+  const [testing, setTesting] = useState("")
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
 
-  const load = useCallback(() => {
-    Promise.all([api.models(), api.modelPresets()])
-      .then(([m, p]) => {
-        setData(m)
-        setPresets(p)
-      })
+  function adopt(next) {
+    setSaved(next)
+    const roles = {}
+    for (const role of ROLES) roles[role.id] = { provider: "", model: "", base_url: "", region: "", ...next[role.id] }
+    setDraft({ region: next.bedrock.region, base_url: next.openai.base_url, internal: next.openai.internal, ...roles })
+    setSecrets(EMPTY_SECRETS)
+    setClear([])
+  }
+
+  useEffect(() => {
+    api
+      .getModels()
+      .then(adopt)
       .catch((err) => setError(err.message))
   }, [])
-  useEffect(load, [load])
 
-  return (
-    <main className="workspace wide">
-      <div className="section-head row-head">
-        <div>
-          <h1>AI models</h1>
-          <p>
-            Language models ImportFlow may ask about your files, for example to find where a table starts under a few lines of notes. Each use
-            below can be switched off or given its own model. What is sent is listed for each use. Keys are encrypted and never shown again. With
-            no model set up, everything falls back to rules.
-          </p>
-        </div>
-        <button type="button" onClick={() => setEditing({})}>
-          <Icon name="plus" size={14} /> New model
-        </button>
-      </div>
-      {error ? <p className="banner">{error}</p> : null}
-      {editing && presets ? (
-        <ModelForm
-          initial={editing}
-          presets={presets}
-          onCancel={() => setEditing(null)}
-          onSaved={() => {
-            setEditing(null)
-            load()
-          }}
-        />
-      ) : null}
-      <section className="panel">
-        <h2>Models</h2>
-        {data && !data.models.length ? <p className="hint">No model is set up. Add one, or set IMPORTFLOW_LLM_BASE_URL and IMPORTFLOW_LLM_MODEL on the application.</p> : null}
-        <ul className="connections">
-          {(data?.models || []).map((m) => (
-            <ModelRow key={m.id} item={m} presets={presets} onEdit={() => setEditing(m)} onChange={load} />
-          ))}
-        </ul>
-      </section>
-      {data && presets ? <Uses uses={data.uses} models={data.models} onChange={load} /> : null}
-    </main>
-  )
-}
+  function payload() {
+    const bedrock = { region: draft.region }
+    for (const key of ["access_key_id", "secret_access_key", "session_token"]) bedrock[key] = secrets[key]
+    const out = { bedrock, openai: { base_url: draft.base_url, internal: draft.internal, api_key: secrets.api_key }, clear }
+    for (const role of ROLES) {
+      const { provider, model, base_url, region } = draft[role.id]
+      out[role.id] = { provider, model, base_url, region }
+    }
+    return out
+  }
 
-function ModelRow({ item, presets, onEdit, onChange }) {
-  const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState(item.last_test?.at ? item.last_test : null)
-  const [error, setError] = useState("")
+  const setCredential = (event) => setSecrets((current) => ({ ...current, [event.target.name]: event.target.value }))
+  const toggleClear = (name) => setClear((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]))
 
-  async function run(work) {
-    setBusy(true)
-    setError("")
+  function setRole(role, changes) {
+    setDraft((current) => ({ ...current, [role]: { ...current[role], ...changes } }))
+    setResults((current) => ({ ...current, [role]: undefined }))
+  }
+
+  async function testRole(role) {
+    setTesting(role)
     try {
-      await work()
-      onChange()
+      const result = await api.testModel(role, payload())
+      setResults((current) => ({ ...current, [role]: result }))
     } catch (err) {
-      setError(err.message)
+      setResults((current) => ({ ...current, [role]: { ok: false, detail: err.message } }))
     } finally {
-      setBusy(false)
+      setTesting("")
     }
   }
 
-  const c = item.config || {}
-  return (
-    <li className={`connection ${item.disabled ? "off" : ""}`}>
-      <div className="row-head">
-        <div>
-          <strong>{item.name}</strong> <span className="badge">{presets?.providers?.[item.provider] || item.provider}</span>
-          {item.is_default ? <span className="badge ok">default</span> : null}
-          {item.disabled ? <span className="badge warn">disabled</span> : null}
-          {item.builtin ? <span className="badge environment">environment</span> : null}
-          {c.internal ? <span className="badge" title="Private network addresses and plain http are allowed for this model">internal</span> : null}
-          <p className="hint">
-            {c.model}
-            {c.base_url ? ` · ${c.base_url}` : ""}
-            {c.region ? ` · ${c.region}` : ""}
-          </p>
-        </div>
-        <div className="row">
-          <button type="button" className="small secondary" disabled={busy || item.disabled} onClick={() => run(async () => setResult(await api.testModel(item.id)))}>
-            {busy ? "Testing…" : "Test"}
-          </button>
-          {!item.is_default && !item.disabled && !item.builtin ? (
-            <button type="button" className="small ghost" onClick={() => run(() => api.updateModel(item.id, { is_default: true }))}>
-              Make default
-            </button>
-          ) : null}
-          {!item.builtin ? (
-            <>
-              <button type="button" className="small ghost" onClick={onEdit}>
-                Edit / rotate key
-              </button>
-              <button type="button" className="small ghost" onClick={() => run(() => api.updateModel(item.id, { disabled: !item.disabled }))}>
-                {item.disabled ? "Enable" : "Disable"}
-              </button>
-              <button type="button" className="small ghost danger" onClick={() => window.confirm(`Remove ${item.name}?`) && run(() => api.deleteModel(item.id))}>
-                Remove
-              </button>
-            </>
-          ) : null}
-        </div>
-      </div>
-      {Object.keys(item.secrets_set || {}).length ? (
-        <p className="hint">
-          {Object.entries(item.secrets_set)
-            .map(([k, set]) => `${SECRET_LABEL[k] || k} ${set ? "set" : "not set"}`)
-            .join(" · ")}
-          {c.api_key_env ? ` · also read from ${c.api_key_env}` : ""}
-        </p>
-      ) : null}
-      {result ? (
-        <div className={`result ${result.ok ? "ok" : "fail"}`}>
-          <strong>{result.ok ? "Answered" : "Failed"}</strong> <span className="hint">{when(result.at)}{result.ok ? ` · ${result.ms} ms` : ""}</span>
-          {result.error ? <p>{result.error}</p> : null}
-        </div>
-      ) : null}
-      {error ? <p className="banner">{error}</p> : null}
-    </li>
-  )
-}
-
-function Uses({ uses, models, onChange }) {
-  const [error, setError] = useState("")
-  async function save(purpose, change) {
-    setError("")
-    try {
-      await api.setModelUses({ [purpose.purpose]: { enabled: purpose.enabled, model_id: purpose.model_id, ...change } })
-      onChange()
-    } catch (err) {
-      setError(err.message)
-    }
-  }
-  return (
-    <section className="panel">
-      <h2>Where models are used</h2>
-      {error ? <p className="banner">{error}</p> : null}
-      <table className="model-purposes">
-        <thead>
-          <tr>
-            <th>Use</th>
-            <th>On</th>
-            <th>Model</th>
-            <th>What is sent</th>
-          </tr>
-        </thead>
-        <tbody>
-          {uses.map((u) => (
-            <tr key={u.purpose}>
-              <td>
-                <strong>{u.label}</strong>
-                <p className="hint">{u.description}</p>
-              </td>
-              <td>
-                <input type="checkbox" checked={u.enabled} aria-label={`Use a model to ${u.label}`} onChange={() => save(u, { enabled: !u.enabled })} />
-              </td>
-              <td>
-                <select value={u.model_id} disabled={!u.enabled} onChange={(event) => save(u, { model_id: event.target.value })}>
-                  <option value="">Default model</option>
-                  {models
-                    .filter((m) => !m.disabled)
-                    .map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                      </option>
-                    ))}
-                </select>
-                <p className="hint">{u.enabled ? (u.effective_model ? `Uses ${u.effective_model.name}` : "No model available, so rules are used") : "Rules only"}</p>
-              </td>
-              <td className="hint">{u.sends}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
-  )
-}
-
-function blank(provider, preset) {
-  return {
-    model: "",
-    base_url: preset?.base_url && !preset.base_url.includes("<") ? preset.base_url : "",
-    internal: Boolean(preset?.internal),
-    json_mode: preset?.json_mode ?? true,
-    auth_header: "bearer",
-    timeout: 30,
-    max_tokens: 1500,
-    verify_tls: true,
-    ca_bundle: "",
-    api_key_env: "",
-    region: "",
-    preset: preset?.key || "",
-  }
-}
-
-function ModelForm({ initial, presets, onCancel, onSaved }) {
-  const editing = Boolean(initial.id)
-  const [provider, setProvider] = useState(initial.provider || "openai")
-  const [name, setName] = useState(initial.name || "")
-  const [config, setConfig] = useState(editing ? { ...blank(initial.provider), ...initial.config } : blank("openai", { key: "openai", ...presets.presets.openai }))
-  const [secrets, setSecrets] = useState({})
-  const [isDefault, setIsDefault] = useState(false)
-  const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  const set = (change) => setConfig((c) => ({ ...c, ...change }))
-  const preset = presets.presets[config.preset]
-
-  function applyPreset(key) {
-    const p = presets.presets[key]
-    setProvider(p.provider)
-    setConfig(blank(p.provider, { key, ...p }))
-    setSecrets({})
-  }
-
-  async function save(event) {
+  async function onSave(event) {
     event.preventDefault()
     setBusy(true)
     setError("")
-    const filled = Object.fromEntries(Object.entries(secrets).filter(([, v]) => v))
+    setNotice("")
     try {
-      if (editing) await api.updateModel(initial.id, { name, config, ...(Object.keys(filled).length ? { secrets: filled } : {}) })
-      else await api.createModel({ name, provider, config, secrets: filled, is_default: isDefault })
-      onSaved()
+      adopt(await api.saveModels(payload()))
+      setNotice("Saved. Changes apply to the next call.")
     } catch (err) {
       setError(err.message)
     } finally {
@@ -246,104 +122,173 @@ function ModelForm({ initial, presets, onCancel, onSaved }) {
     }
   }
 
+  if (!saved || !draft) return <main className="workspace">{error ? <p className="banner">{error}</p> : <p className="muted">Loading…</p>}</main>
+
   return (
-    <form className="panel connection-form" onSubmit={save}>
-      <h2>{editing ? `Edit ${initial.name}` : "New model"}</h2>
-      {!editing ? (
-        <Field label="Start from" hint={preset?.note}>
-          <select value={config.preset} onChange={(event) => applyPreset(event.target.value)}>
-            {Object.entries(presets.presets).map(([key, p]) => (
-              <option key={key} value={key}>
-                {p.label}
+    <form className="workspace models" onSubmit={onSave}>
+      <div className="section-head">
+        <h1>Models</h1>
+        <p>Credentials and the models ImportFlow uses. Secrets are stored encrypted on the server and never shown again: paste one and save.</p>
+      </div>
+      {error ? <p className="banner">{error}</p> : null}
+      {notice ? <p className="notice">{notice}</p> : null}
+
+      <div className="columns even">
+        <section className="panel">
+          <h2>AWS Bedrock</h2>
+          <Field label="Default region" hint={`Blank uses ${saved.bedrock.effective_region} from the environment or the default.`}>
+            <input value={draft.region} onChange={(event) => setDraft({ ...draft, region: event.target.value })} placeholder={saved.bedrock.effective_region} />
+          </Field>
+          {[
+            ["access_key_id", "Access key id"],
+            ["secret_access_key", "Secret access key"],
+            ["session_token", "Session token"],
+          ].map(([name, label]) => (
+            <Secret key={name} label={label} name={name} isSet={saved.bedrock[`${name}_set`]} value={secrets[name]} onChange={setCredential} cleared={clear.includes(`bedrock.${name}`)} onClear={() => toggleClear(`bedrock.${name}`)} />
+          ))}
+          <p className="hint">{saved.bedrock.credential_source === "saved" ? "Using the saved keys." : "No keys saved: the Cloudera AI runtime role or AWS environment credentials are used."}</p>
+        </section>
+
+        <section className="panel">
+          <h2>OpenAI client API</h2>
+          <Field
+            label="Default base URL"
+            hint={saved.openai.effective_base_url && !draft.base_url ? `Blank uses ${saved.openai.effective_base_url}.` : "Blank means https://api.openai.com/v1. Works with any server that speaks this API, such as Cloudera AI Inference."}
+          >
+            <input value={draft.base_url} onChange={(event) => setDraft({ ...draft, base_url: event.target.value })} placeholder="https://api.openai.com/v1" />
+          </Field>
+          <Field label="Network" group>
+            <label className="inline">
+              <input type="checkbox" checked={draft.internal || saved.openai.internal_from_environment} disabled={saved.openai.internal_from_environment} onChange={(event) => setDraft({ ...draft, internal: event.target.checked })} /> Server is on a private network or uses plain http
+            </label>
+          </Field>
+          <Secret label="API key" name="api_key" isSet={saved.openai.api_key_set} value={secrets.api_key} onChange={setCredential} cleared={clear.includes("openai.api_key")} onClear={() => toggleClear("openai.api_key")} />
+          <p className="hint">
+            {saved.openai.api_key_source === "saved" && "Using the saved key."}
+            {saved.openai.api_key_source === "environment" && "No key saved: the key from the environment is used."}
+            {saved.openai.api_key_source === "none" && "No key yet. A server that needs none can be used with just a base URL."}
+          </p>
+        </section>
+      </div>
+
+      <div className="roles">
+        {ROLES.map((role) => (
+          <RoleCard
+            key={role.id}
+            role={role}
+            value={draft[role.id]}
+            fallbackRegion={draft.region || saved.bedrock.effective_region}
+            fallbackUrl={draft.base_url || saved.openai.effective_base_url || "https://api.openai.com/v1"}
+            result={results[role.id]}
+            testing={testing === role.id}
+            onChange={(changes) => setRole(role.id, changes)}
+            onTest={() => testRole(role.id)}
+          />
+        ))}
+      </div>
+
+      <section className="panel">
+        <div className="row">
+          <button type="submit" disabled={busy}>
+            {busy ? "Saving…" : "Save settings"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={Boolean(testing)}
+            onClick={async () => {
+              for (const role of ROLES) await testRole(role.id)
+            }}
+          >
+            {testing ? "Testing…" : "Test all"}
+          </button>
+        </div>
+        <p className="hint">Tests send one small real request using what is on this page, saved or not. A key left blank keeps the saved one.</p>
+      </section>
+
+      <section className="panel">
+        <h2>Where models are used</h2>
+        <ul className="plain">
+          {saved.features.map((feature) => (
+            <li key={feature.feature}>
+              <strong>{feature.label}</strong> uses the {ROLES.find((role) => role.id === feature.role)?.title}. Sends: {feature.sends}
+            </li>
+          ))}
+        </ul>
+        <p className="hint">The vision and speech models are set up here for scanned pages and voice snippets; no feature calls them yet.</p>
+      </section>
+    </form>
+  )
+}
+
+function Secret({ label, name, isSet, value, onChange, cleared, onClear }) {
+  return (
+    <Field label={label}>
+      <input type="password" name={name} value={value} onChange={onChange} autoComplete="off" placeholder={isSet ? "Saved. Type to replace." : "Not set"} disabled={cleared} />
+      {isSet ? (
+        <span className="inline">
+          <input type="checkbox" checked={cleared} onChange={onClear} /> Remove the saved value on save
+        </span>
+      ) : null}
+    </Field>
+  )
+}
+
+function RoleCard({ role, value, fallbackRegion, fallbackUrl, result, testing, onChange, onTest }) {
+  const provider = value.provider || (value.model ? "openai" : "none")
+  const fixed = ["none", "same"].includes(provider)
+  const listId = `models-${role.id}`
+  const suggestions = SUGGESTIONS[role.id][provider] || []
+  return (
+    <section className="panel role">
+      <h2>{role.title}</h2>
+      <p className="hint">{role.blurb}</p>
+      <div className="split">
+        <Field label="Provider">
+          <select value={provider} onChange={(event) => onChange({ provider: event.target.value, model: SUGGESTIONS[role.id][event.target.value]?.[0] || "" })}>
+            {role.providers.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
               </option>
             ))}
           </select>
         </Field>
-      ) : null}
-      <Field label="Name">
-        <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={64} />
-      </Field>
-      <Field label="Model" hint={preset?.model_hint ? `For example ${preset.model_hint}` : undefined}>
-        <input value={config.model} onChange={(event) => set({ model: event.target.value })} required />
-      </Field>
-      {provider !== "bedrock" ? (
-        <>
-          <Field label="Base URL" hint={preset?.base_url?.includes("<") ? `For example ${preset.base_url}` : "Ends in /v1 for OpenAI-compatible servers."}>
-            <input value={config.base_url} onChange={(event) => set({ base_url: event.target.value })} required />
-          </Field>
-          <div className="columns even">
-            <Field label="Allow private addresses (internal)" hint="Needed for a model inside your network, or plain http. Admins only.">
-              <select value={config.internal ? "yes" : "no"} onChange={(event) => set({ internal: event.target.value === "yes" })}>
-                <option value="no">No</option>
-                <option value="yes">Yes, this endpoint is internal</option>
-              </select>
-            </Field>
-            <Field label="CA bundle path" hint="Optional PEM file on the application’s disk, for private CAs.">
-              <input value={config.ca_bundle} onChange={(event) => set({ ca_bundle: event.target.value })} />
-            </Field>
-          </div>
-          <div className="columns even">
-            <Field label="API key" hint={editing ? "Leave blank to keep the saved key." : "Stored encrypted. Blank for servers that need none."}>
-              <input type="password" autoComplete="new-password" value={secrets.api_key || ""} onChange={(event) => setSecrets({ api_key: event.target.value })} />
-            </Field>
-            <Field label="Or read the key from an environment variable" hint="The variable's name, for example MY_LLM_KEY.">
-              <input value={config.api_key_env} onChange={(event) => set({ api_key_env: event.target.value })} />
-            </Field>
-          </div>
-          {provider === "openai" ? (
-            <div className="columns even">
-              <Field label="Send the key as">
-                <select value={config.auth_header} onChange={(event) => set({ auth_header: event.target.value })}>
-                  <option value="bearer">Authorization: Bearer</option>
-                  <option value="api-key">api-key header</option>
-                </select>
-              </Field>
-              <Field label="JSON mode" hint="Asks the server for a JSON reply. Switched off automatically if the server refuses it.">
-                <select value={config.json_mode ? "on" : "off"} onChange={(event) => set({ json_mode: event.target.value === "on" })}>
-                  <option value="on">On</option>
-                  <option value="off">Off</option>
-                </select>
-              </Field>
-            </div>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <Field label="AWS region">
-            <input value={config.region} onChange={(event) => set({ region: event.target.value })} placeholder="us-east-1" required />
-          </Field>
-          <p className="hint">Leave the keys blank to use the application’s own AWS credentials (instance role or environment).</p>
-          <div className="columns even">
-            {["access_key_id", "secret_access_key"].map((key) => (
-              <Field key={key} label={SECRET_LABEL[key]}>
-                <input type="password" autoComplete="new-password" value={secrets[key] || ""} onChange={(event) => setSecrets({ ...secrets, [key]: event.target.value })} />
-              </Field>
+        <Field label="Model id" hint={fixed ? "Nothing to set." : "Pick a suggestion or type any model id."}>
+          <input value={value.model} onChange={(event) => onChange({ provider, model: event.target.value })} list={listId} disabled={fixed} placeholder={fixed ? "" : "Model id"} />
+          <datalist id={listId}>
+            {suggestions.map((model) => (
+              <option key={model} value={model} />
             ))}
-          </div>
-        </>
-      )}
-      <div className="columns even">
-        <Field label="Timeout (seconds)">
-          <input type="number" min={5} max={300} value={config.timeout} onChange={(event) => set({ timeout: Number(event.target.value) })} />
-        </Field>
-        <Field label="Longest reply (tokens)">
-          <input type="number" min={100} max={8000} value={config.max_tokens} onChange={(event) => set({ max_tokens: Number(event.target.value) })} />
+          </datalist>
         </Field>
       </div>
-      {!editing ? (
-        <label className="check">
-          <input type="checkbox" checked={isDefault} onChange={() => setIsDefault(!isDefault)} /> Make this the default model
-        </label>
+      {provider === "bedrock" ? (
+        <Field label="AWS region" hint={value.region ? "This model is called in this region." : `Blank uses the Bedrock region above: ${fallbackRegion}.`}>
+          <input value={value.region || ""} onChange={(event) => onChange({ provider, region: event.target.value })} placeholder={fallbackRegion} />
+        </Field>
       ) : null}
-      {error ? <p className="banner">{error}</p> : null}
+      {provider === "openai" ? (
+        <Field label="Base URL" hint={value.base_url ? "This model is called at this address." : `Blank uses the default base URL: ${fallbackUrl}`}>
+          <input value={value.base_url || ""} onChange={(event) => onChange({ provider, base_url: event.target.value })} placeholder={fallbackUrl} />
+        </Field>
+      ) : null}
       <div className="row">
-        <button type="submit" disabled={busy}>
-          {busy ? "Saving…" : "Save"}
+        <button type="button" className="secondary" onClick={onTest} disabled={testing}>
+          {testing ? "Testing…" : "Test"}
         </button>
-        <button type="button" className="secondary" onClick={onCancel}>
-          Cancel
-        </button>
+        {result ? <Result result={result} /> : null}
       </div>
-    </form>
+    </section>
+  )
+}
+
+function Result({ result }) {
+  const status = result.skipped ? "skip" : result.ok ? "ok" : "fail"
+  const label = result.skipped ? "Nothing to test" : result.ok ? "Works" : "Failed"
+  return (
+    <p className={`result ${status}`} role="status">
+      <strong>{label}</strong>
+      {result.latency_ms ? ` · ${result.latency_ms} ms` : ""} · {result.detail}
+    </p>
   )
 }

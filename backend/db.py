@@ -33,23 +33,6 @@ CREATE TABLE IF NOT EXISTS connections (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS models (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    provider TEXT NOT NULL,          -- openai (any OpenAI-compatible endpoint), anthropic, bedrock
-    config TEXT NOT NULL DEFAULT '{}',
-    secrets TEXT NOT NULL DEFAULT '{}',  -- sealed with secret_store; never returned
-    is_default INTEGER NOT NULL DEFAULT 0,
-    disabled INTEGER NOT NULL DEFAULT 0,
-    last_test TEXT NOT NULL DEFAULT '{}',
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS model_uses (
-    purpose TEXT PRIMARY KEY,
-    model_id TEXT NOT NULL DEFAULT '',   -- blank: the default model
-    enabled INTEGER NOT NULL DEFAULT 1
-);
 CREATE TABLE IF NOT EXISTS datasets (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,

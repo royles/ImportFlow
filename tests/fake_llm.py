@@ -1,4 +1,4 @@
-"""A stand-in model endpoint: OpenAI-style chat completions and Anthropic-style messages.
+"""A stand-in model endpoint: OpenAI-style chat completions and audio transcriptions.
 
 `state["replies"]` is a queue of what to answer next: a dict becomes the JSON text of the
 reply, a str is sent as it is, and an int is an HTTP status to fail with. Every request is kept
@@ -41,6 +41,11 @@ async def chat(request: Request):
     return await _answer(request, lambda text: {"choices": [{"message": {"role": "assistant", "content": text}}], "usage": {"total_tokens": 42}})
 
 
-@app.post("/v1/messages")
-async def messages(request: Request):
-    return await _answer(request, lambda text: {"content": [{"type": "text", "text": text}], "usage": {"input_tokens": 5, "output_tokens": 7}})
+@app.post("/v1/audio/transcriptions")
+async def transcriptions(request: Request):
+    raw = await request.body()
+    state["requests"].append({"path": request.url.path, "headers": dict(request.headers), "raw": raw})
+    reply = _next()
+    if isinstance(reply, int):
+        return JSONResponse({"error": {"message": "boom"}}, status_code=reply)
+    return JSONResponse({"text": reply if isinstance(reply, str) else "hello from the clip"})
