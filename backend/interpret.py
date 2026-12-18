@@ -120,7 +120,7 @@ def _reusable(cached: dict | None, digest: str, options: dict) -> bool:
         return False
     if options.get("frozen"):
         return True
-    wants_model = options.get("use_ai") is not False and models.for_purpose(PURPOSE) is not None
+    wants_model = options.get("use_ai") is not False and models.resolve("llm") is not None
     return (cached.get("source") == "model") == wants_model
 
 
@@ -145,7 +145,7 @@ def plan(name: str, rows: list[list], filename: str, options: dict) -> dict:
         return cached
     result = _rules(rows, limit)
     result["digest"] = digest
-    if options.get("use_ai") is not False and models.for_purpose(PURPOSE):
+    if options.get("use_ai") is not False and models.resolve("llm"):
         try:
             reply = llm.complete(PURPOSE, SYSTEM, _sample_json(rows, filename, limit), want_json=True)
             used, why = _check_model(llm.parse_json(reply["text"]), rows, limit)

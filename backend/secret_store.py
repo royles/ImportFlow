@@ -1,20 +1,23 @@
-"""Encryption at rest for the connection secrets saved in the data directory.
+"""Encryption at rest for the secrets saved in the data directory (API keys, passwords, tokens).
 
-On Cloudera AI every session, job and application in a project runs as the same
-Unix user, so file permissions do not keep saved keys from other project members.
-With `IMPORTFLOW_SECRET_KEY` set (an application or project environment variable),
-saved secrets are encrypted with AES-256-GCM, so a copy of `data/` alone is not
-enough to read them. Values saved before the key was set are read as they are and
-encrypted again at the next start.
+Pasting a secret into the app just works: nothing is configured first. Saved secrets are
+encrypted with AES-256-GCM, each bound to its own field, and are never returned by the API.
 
-Without the key, saving a secret on Cloudera AI is refused unless
-`IMPORTFLOW_ALLOW_PLAINTEXT_SECRETS=1`; elsewhere (local development) it is stored as
-plain text with owner-only permissions.
+The encryption key comes from `IMPORTFLOW_SECRET_KEY` (32+ characters, an application or
+project environment variable) when it is set, which keeps the key outside the project. When
+it is not set, a random key is created on first use and kept in `secret.key` in the data
+directory (owner-only permissions). That protects the catalog database on its own (a copy,
+a backup, an export) but not against someone who can read the whole data directory, and on
+Cloudera AI every member of the project runs as the same Unix user. Set the environment
+variable when that matters. If both exist, the variable is used to save and either key can
+read, so a key can be added later without losing what was saved.
 """
 
 import base64
 import logging
 import os
+from functools import lru_cache
+from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -22,9 +25,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from backend.errors import BadRequest
+from backend.settings import data_dir
 
 KEY_ENV = "IMPORTFLOW_SECRET_KEY"
-PLAINTEXT_ENV = "IMPORTFLOW_ALLOW_PLAINTEXT_SECRETS"
+KEY_FILE = "secret.key"
 MIN_KEY_LENGTH = 32
 SEALED = "enc:v1:"
 
@@ -41,24 +45,57 @@ def _raw_key() -> str:
 
 
 def key_problem() -> str:
-    """Why the configured key cannot be used, or "" when it is fine or unset."""
+    """Why the key in the environment cannot be used, or "" when it is fine or unset."""
     raw = _raw_key()
     if raw and len(raw) < MIN_KEY_LENGTH:
-        return f"{KEY_ENV} must be at least {MIN_KEY_LENGTH} characters."
+        return f"{KEY_ENV} must be at least {MIN_KEY_LENGTH} characters. Make it longer, or unset it to use the key kept in the data directory."
     return ""
 
 
-def enabled() -> bool:
-    return bool(_raw_key()) and not key_problem()
+def _key_path() -> Path:
+    return data_dir() / KEY_FILE
 
 
-def _aead() -> AESGCM:
-    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"importflow saved secrets v1").derive(_raw_key().encode())
+def _file_key(create: bool) -> str:
+    path = _key_path()
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise BadRequest(f"The key file {path} cannot be read, so secrets cannot be saved.") from None
+    if not create:
+        return ""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return path.read_text().strip()
+    except OSError:
+        raise BadRequest(f"The data directory is not writable, so the key that encrypts saved secrets cannot be created. Set {KEY_ENV} instead.") from None
+    with os.fdopen(fd, "w") as handle:
+        handle.write(base64.urlsafe_b64encode(os.urandom(48)).decode())
+    return path.read_text().strip()
+
+
+def _keys(create: bool = False) -> list[str]:
+    """The keys that may be used, the one to save with first."""
+    if key_problem():
+        raise BadRequest(key_problem())
+    keys = [_raw_key()] if _raw_key() else []
+    stored = _file_key(create=create and not keys)
+    if stored and stored not in keys:
+        keys.append(stored)
+    return keys
+
+
+@lru_cache(maxsize=8)
+def _aead(raw: str) -> AESGCM:
+    key = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"importflow saved secrets v1").derive(raw.encode())
     return AESGCM(key)
 
 
-def _plaintext_allowed() -> bool:
-    return not on_cai() or os.environ.get(PLAINTEXT_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+def enabled() -> bool:
+    return True
 
 
 def is_sealed(value) -> bool:
@@ -70,51 +107,36 @@ def seal(value: str, context: str) -> str:
     value = str(value or "")
     if not value or is_sealed(value):
         return value
-    if key_problem():
-        raise BadRequest(key_problem())
-    if enabled():
-        nonce = os.urandom(12)
-        return SEALED + base64.urlsafe_b64encode(nonce + _aead().encrypt(nonce, value.encode(), context.encode())).decode()
-    if not _plaintext_allowed():
-        raise BadRequest(
-            f"Set {KEY_ENV} (at least {MIN_KEY_LENGTH} random characters) in the application's environment so saved "
-            "secrets are encrypted, then restart. Or keep the credential in an environment variable and name it on the connection instead."
-        )
-    return value
+    nonce = os.urandom(12)
+    return SEALED + base64.urlsafe_b64encode(nonce + _aead(_keys(create=True)[0]).encrypt(nonce, value.encode(), context.encode())).decode()
 
 
 def unseal(value, context: str) -> str:
-    """The secret in a value read from disk. "" when it cannot be decrypted with the current key."""
+    """The secret in a value read from disk. "" when it cannot be decrypted with a current key."""
     if not is_sealed(value):
         return str(value or "")
-    if not enabled():
-        _warn_once(context, f"{context} is encrypted but {KEY_ENV} is not set or is invalid, so it is ignored.")
-        return ""
     try:
+        keys = _keys()
         blob = base64.urlsafe_b64decode(value[len(SEALED):].encode())
-        return _aead().decrypt(blob[:12], blob[12:], context.encode()).decode()
-    except (InvalidTag, ValueError):
-        _warn_once(context, f"{context} could not be decrypted with {KEY_ENV}; it was saved with another key and is ignored.")
-        return ""
+    except (BadRequest, ValueError):
+        keys, blob = [], b""
+    for raw in keys:
+        try:
+            return _aead(raw).decrypt(blob[:12], blob[12:], context.encode()).decode()
+        except (InvalidTag, ValueError):
+            continue
+    _warn_once(context, f"{context} could not be decrypted: it was saved with a key this application no longer has ({KEY_ENV} or {KEY_FILE}). Enter it again to replace it.")
+    return ""
 
 
 def needs_reseal(values) -> bool:
-    """Whether any of these stored values is plain text that the current key could encrypt."""
-    return enabled() and any(value and not is_sealed(value) for value in values)
+    """Whether any of these stored values is plain text that a key could encrypt."""
+    return any(value and not is_sealed(value) for value in values)
 
 
 def startup_warning() -> str:
-    """A message for the log when saved secrets are not protected on Cloudera AI, else ""."""
-    if key_problem():
-        return key_problem()
-    if on_cai() and not enabled():
-        if _plaintext_allowed():
-            return f"{KEY_ENV} is not set and {PLAINTEXT_ENV} is on, so saved secrets are stored as plain text in the project."
-        return (
-            f"{KEY_ENV} is not set, so secrets cannot be saved from the app. Set it to encrypt saved secrets, "
-            "or name environment variables on connections instead."
-        )
-    return ""
+    """A message for the log when the key in the environment is unusable, else ""."""
+    return key_problem()
 
 
 def _warn_once(key: str, message: str) -> None:
