@@ -1,0 +1,9 @@
+{
+  "name": "ImportFlow",
+  "short_name": "ImportFlow",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }],
+  "theme_color": "#0d9488",
+  "background_color": "#ffffff",
+  "display": "standalone",
+  "start_url": "./"
+}

@@ -1,0 +1,39 @@
+name: ImportFlow
+description: Upload, classify, catalog and link data for ChartFlow and DocFlow. UI, REST and MCP on one port.
+author: ImportFlow
+specification_version: 1.0
+prototype_version: 1.0
+date: "2026-12-18"
+
+runtimes:
+  - editor: PBJ Workbench
+    kernel: Python 3.12
+    edition: Standard
+
+tasks:
+  - type: run_session
+    name: Install dependencies into the runtime (no virtualenv)
+    script: scripts/install.py
+    short_summary: pip install -r requirements.txt with the runtime's own Python
+    kernel: python3
+    cpu: 2
+    memory: 4
+
+  - type: start_application
+    name: ImportFlow
+    subdomain: importflow
+    script: start.py
+    short_summary: Serves UI, REST API and MCP on 127.0.0.1:CDSW_APP_PORT
+    long_summary: Turn on "Allow unauthenticated access" so bearer-token clients (MCP, REST, ChartFlow, DocFlow) reach the app; ImportFlow enforces its own sign-in.
+    cpu: 2
+    memory: 8
+    environment_variables:
+      IMPORTFLOW_ADMIN_USER:
+        default: admin
+        description: First admin user, created on first start.
+      IMPORTFLOW_ADMIN_PASSWORD:
+        default: ""
+        description: Password for the first admin (12+ characters).
+      IMPORTFLOW_SECRET_KEY:
+        default: ""
+        description: 32+ characters; encrypts connection secrets.
