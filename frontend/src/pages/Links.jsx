@@ -114,6 +114,7 @@ export default function Links() {
   const [min, setMin] = useState(0)
   const [kind, setKind] = useState("")
   const [selected, setSelected] = useState("")
+  const [pair, setPair] = useState("")
   const [error, setError] = useState("")
 
   const load = useCallback(() => {
@@ -127,7 +128,10 @@ export default function Links() {
   }, [])
   useEffect(load, [load])
 
-  const edges = (graph?.edges || []).filter((e) => e.confidence >= min && (!kind || e.kind === kind) && (!selected || e.a.dataset_id === selected || e.b.dataset_id === selected))
+  const shown = (graph?.edges || []).filter((e) => e.confidence >= min && (!kind || e.kind === kind))
+  const edges = shown
+    .filter((e) => (!selected || e.a.dataset_id === selected || e.b.dataset_id === selected) && (!pair || [e.a.dataset_id, e.b.dataset_id].sort().join("|") === pair))
+    .sort((x, y) => (x.status === "suggested" ? 0 : 1) - (y.status === "suggested" ? 0 : 1) || y.confidence - x.confidence)
   const kinds = [...new Set((graph?.edges || []).map((e) => e.kind))]
 
   return (
@@ -153,16 +157,38 @@ export default function Links() {
               ))}
             </select>
             <label className="range">
-              Min confidence {pct(min)}
+              <span>Min confidence {pct(min)}</span>
               <input type="range" min={0} max={1} step={0.05} value={min} onChange={(event) => setMin(Number(event.target.value))} />
             </label>
           </div>
         </div>
-        {graph ? <Graph nodes={graph.nodes} edges={edges} selected={selected} onSelect={(id) => setSelected(id === selected ? "" : id)} /> : null}
-        {selected ? (
+        {graph ? (
+          <Graph
+            nodes={graph.nodes}
+            edges={shown}
+            selected={selected}
+            pair={pair}
+            onSelect={(id) => {
+              setPair("")
+              setSelected(id === selected ? "" : id)
+            }}
+            onPair={(key) => {
+              setSelected("")
+              setPair(key)
+            }}
+          />
+        ) : null}
+        {selected || pair ? (
           <p className="hint">
-            Showing links of one dataset.{" "}
-            <button type="button" className="ghost small" onClick={() => setSelected("")}>
+            Showing {edges.length} link{edges.length === 1 ? "" : "s"} of {selected ? "one dataset" : "one pair of datasets"}.{" "}
+            <button
+              type="button"
+              className="ghost small"
+              onClick={() => {
+                setSelected("")
+                setPair("")
+              }}
+            >
               Show all
             </button>
           </p>
@@ -180,103 +206,246 @@ export default function Links() {
   )
 }
 
-const COLORS = { structured: "var(--accent)", unstructured: "#d97706", view: "#7c3aed" }
+const NODE_COLORS = { structured: "var(--accent)", unstructured: "#d97706", view: "#7c3aed" }
 
-function Graph({ nodes, edges, selected, onSelect }) {
-  const used = useMemo(() => {
-    const ids = new Set(edges.flatMap((e) => [e.a.dataset_id, e.b.dataset_id]))
-    return nodes.filter((n) => ids.has(n.id) || n.id === selected)
-  }, [nodes, edges, selected])
-  const width = 760
-  const height = Math.max(260, Math.min(520, 120 + used.length * 22))
-  const positions = useMemo(() => layout(used, edges, width, height), [used, edges, height])
-  if (!used.length) return <p className="hint">No links yet. Upload related files and they appear here.</p>
-  const pairs = new Map()
-  for (const e of edges) {
-    const key = [e.a.dataset_id, e.b.dataset_id].sort().join("|")
-    const best = pairs.get(key)
-    if (!best || best.confidence < e.confidence) pairs.set(key, e)
-  }
+const GROUPS = {
+  join: { label: "Joins", color: "var(--accent)" },
+  copy: { label: "Duplicates and versions", color: "#d97706" },
+  shape: { label: "Same or similar columns", color: "#2563eb" },
+  text: { label: "Documents and mentions", color: "#7c3aed" },
+  conflict: { label: "Type conflicts", color: "var(--danger)" },
+}
+const KIND_GROUP = {
+  foreign_key: "join",
+  joinable: "join",
+  duplicate: "copy",
+  version_of: "copy",
+  same_schema: "shape",
+  similar: "shape",
+  schema_conflict: "conflict",
+  mentions: "text",
+  similar_document: "text",
+}
+const WIDTH = 860
+const pairKey = (e) => [e.a.dataset_id, e.b.dataset_id].sort().join("|")
+const shorten = (text, size) => (text.length > size ? text.slice(0, size - 1) + "…" : text)
+
+function Graph({ nodes, edges, selected, pair, onSelect, onPair }) {
+  const [hover, setHover] = useState("")
+  const model = useMemo(() => {
+    const pairs = new Map()
+    for (const e of edges) {
+      const key = pairKey(e)
+      const item = pairs.get(key) || { key, a: e.a.dataset_id, b: e.b.dataset_id, edges: [] }
+      item.edges.push(e)
+      pairs.set(key, item)
+    }
+    for (const item of pairs.values()) {
+      item.edges.sort((x, y) => y.confidence - x.confidence)
+      item.best = item.edges[0]
+      item.confirmed = item.edges.some((e) => e.status === "confirmed")
+    }
+    const degree = {}
+    const neighbours = {}
+    for (const p of pairs.values()) {
+      for (const [x, y] of [[p.a, p.b], [p.b, p.a]]) {
+        degree[x] = (degree[x] || 0) + 1
+        ;(neighbours[x] ||= new Set()).add(y)
+      }
+    }
+    const used = nodes.filter((n) => degree[n.id])
+    const { pos, height } = layout(used, [...pairs.values()], WIDTH)
+    return { pairs: [...pairs.values()], used, pos, height, degree, neighbours }
+  }, [nodes, edges])
+
+  if (!model.used.length) return <p className="hint">No links match. Upload related files and they appear here.</p>
+  const { pairs, used, pos, height, degree, neighbours } = model
+  const focus = hover || selected
+  const near = (id) => !focus || id === focus || neighbours[focus]?.has(id)
+  const groupsPresent = [...new Set(pairs.map((p) => KIND_GROUP[p.best.kind] || "shape"))]
+
   return (
-    <svg className="graph" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Relationship graph">
-      {[...pairs.values()].map((e) => {
-        const a = positions[e.a.dataset_id]
-        const b = positions[e.b.dataset_id]
-        if (!a || !b) return null
-        return (
-          <line
-            key={e.id}
-            x1={a.x}
-            y1={a.y}
-            x2={b.x}
-            y2={b.y}
-            className={`edge ${e.kind} ${e.status}`}
-            strokeWidth={1 + e.confidence * 3}
-            strokeOpacity={0.25 + e.confidence * 0.6}
-          >
-            <title>{`${KIND_LABEL[e.kind] || e.kind} · ${pct(e.confidence)}`}</title>
-          </line>
-        )
-      })}
-      {used.map((n) => {
-        const p = positions[n.id]
-        const color = COLORS[n.origin === "view" ? "view" : n.kind] || COLORS.structured
-        return (
-          <g key={n.id} transform={`translate(${p.x},${p.y})`} className={`node ${selected === n.id ? "on" : ""}`} onClick={() => onSelect(n.id)} style={{ cursor: "pointer" }}>
-            <circle r={selected === n.id ? 11 : 8} fill={color} />
-            <text x={12} y={4}>
-              {n.name.length > 26 ? n.name.slice(0, 25) + "…" : n.name}
-            </text>
-            <title>{n.name}</title>
-          </g>
-        )
-      })}
-    </svg>
+    <>
+      <ul className="graph-legend">
+        {groupsPresent.map((g) => (
+          <li key={g}>
+            <span className="swatch" style={{ background: GROUPS[g].color }} /> {GROUPS[g].label}
+          </li>
+        ))}
+        <li>
+          <span className="swatch dashed" /> Suggested
+        </li>
+        <li>
+          <span className="swatch solid" /> Confirmed
+        </li>
+        <li className="hint">Click a dataset or a line to filter the list below.</li>
+      </ul>
+      <svg className="graph" viewBox={`0 0 ${WIDTH} ${height}`} role="img" aria-label="Relationship graph">
+        {pairs.map((p) => {
+          const a = pos[p.a]
+          const b = pos[p.b]
+          const group = GROUPS[KIND_GROUP[p.best.kind] || "shape"]
+          const on = (!focus || p.a === focus || p.b === focus) && (!pair || pair === p.key)
+          const chosen = pair === p.key
+          return (
+            <g key={p.key} className={`pair ${on ? "" : "dim"}`} onClick={() => onPair(chosen ? "" : p.key)} style={{ cursor: "pointer" }}>
+              <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} className="hit" />
+              <line
+                x1={a.x}
+                y1={a.y}
+                x2={b.x}
+                y2={b.y}
+                className={`edge ${p.confirmed ? "confirmed" : "suggested"} ${chosen ? "chosen" : ""}`}
+                stroke={group.color}
+                strokeWidth={group === GROUPS.shape ? 1.5 : 2 + p.best.confidence * 3}
+                strokeOpacity={chosen ? 1 : 0.35 + p.best.confidence * 0.6}
+              />
+              <EdgeLabel a={a} b={b} pair={p} show={on && (chosen || hover === p.a || hover === p.b || pairs.length <= 8)} />
+              <title>{p.edges.map((e) => `${KIND_LABEL[e.kind] || e.kind} · ${pct(e.confidence)}`).join("\n")}</title>
+            </g>
+          )
+        })}
+        {used.map((n) => {
+          const p = pos[n.id]
+          const color = NODE_COLORS[n.origin === "view" ? "view" : n.kind] || NODE_COLORS.structured
+          const radius = 8 + Math.min(8, (degree[n.id] || 0) * 1.5) + (selected === n.id ? 2 : 0)
+          return (
+            <g
+              key={n.id}
+              transform={`translate(${p.x},${p.y})`}
+              className={`node ${selected === n.id ? "on" : ""} ${near(n.id) ? "" : "dim"}`}
+              onClick={() => onSelect(n.id)}
+              onMouseEnter={() => setHover(n.id)}
+              onMouseLeave={() => setHover("")}
+              style={{ cursor: "pointer" }}
+            >
+              <circle r={radius} fill={color} />
+              <text y={radius + 15} textAnchor="middle">
+                {shorten(n.name, 30)}
+              </text>
+              <title>{`${n.name}\n${degree[n.id]} connected dataset${degree[n.id] === 1 ? "" : "s"}`}</title>
+            </g>
+          )
+        })}
+      </svg>
+    </>
   )
 }
 
-// A small force layout: a fixed number of steps, so it is stable and cheap for a few hundred nodes.
-function layout(nodes, edges, width, height) {
-  const pos = {}
+function EdgeLabel({ a, b, pair, show }) {
+  if (!show) return null
+  const text = `${KIND_LABEL[pair.best.kind] || pair.best.kind} ${pct(pair.best.confidence)}${pair.edges.length > 1 ? ` +${pair.edges.length - 1}` : ""}`
+  const x = (a.x + b.x) / 2
+  const y = (a.y + b.y) / 2
+  const width = text.length * 6.4 + 14
+  return (
+    <g className="edge-label" transform={`translate(${x},${y})`}>
+      <rect x={-width / 2} y={-10} width={width} height={20} rx={10} />
+      <text textAnchor="middle" y={4}>
+        {text}
+      </text>
+    </g>
+  )
+}
+
+// Each group of connected datasets is laid out on its own (a Fruchterman-Reingold pass with a fixed start, so the picture is
+// the same every time), then the groups are packed side by side.
+function layout(nodes, pairs, width) {
+  const index = new Map(nodes.map((n, i) => [n.id, i]))
+  const parent = nodes.map((_, i) => i)
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])))
+  for (const p of pairs) parent[find(index.get(p.a))] = find(index.get(p.b))
+  const groups = new Map()
   nodes.forEach((n, i) => {
-    const angle = (2 * Math.PI * i) / Math.max(1, nodes.length)
-    pos[n.id] = { x: width / 2 + Math.cos(angle) * width * 0.35, y: height / 2 + Math.sin(angle) * height * 0.38 }
+    const root = find(i)
+    if (!groups.has(root)) groups.set(root, [])
+    groups.get(root).push(n)
   })
-  const links = edges.filter((e) => pos[e.a.dataset_id] && pos[e.b.dataset_id])
-  const ideal = Math.min(160, Math.sqrt((width * height) / Math.max(1, nodes.length)))
-  for (let step = 0; step < 200; step++) {
-    const force = {}
-    for (const n of nodes) force[n.id] = { x: 0, y: 0 }
+  const parts = [...groups.values()].sort((x, y) => y.length - x.length)
+  const alone = parts.length === 1
+  const placed = parts.map((members) => {
+    const n = members.length
+    const w = alone ? width : n === 1 ? 240 : n === 2 ? 440 : Math.min(width, Math.round(180 * Math.sqrt(n) + 140))
+    const h = n === 1 ? 110 : n === 2 ? 150 : Math.max(280, Math.min(640, Math.round(w * 0.62)))
+    const ids = new Set(members.map((m) => m.id))
+    return { members, w, h, pos: arrange(members, pairs.filter((p) => ids.has(p.a) && ids.has(p.b)), w, h) }
+  })
+  const pos = {}
+  let x = 0
+  let y = 0
+  let row = 0
+  for (const part of placed) {
+    if (x > 0 && x + part.w > width) {
+      x = 0
+      y += row + 10
+      row = 0
+    }
+    for (const [id, p] of Object.entries(part.pos)) pos[id] = { x: p.x + x, y: p.y + y }
+    x += part.w + 10
+    row = Math.max(row, part.h)
+  }
+  return { pos, height: y + row }
+}
+
+function arrange(nodes, pairs, w, h) {
+  const out = {}
+  if (nodes.length === 1) return { [nodes[0].id]: { x: w / 2, y: h / 2 - 10 } }
+  if (nodes.length === 2) return { [nodes[0].id]: { x: w * 0.22, y: h / 2 - 10 }, [nodes[1].id]: { x: w * 0.78, y: h / 2 - 10 } }
+  const mx = 70
+  const top = 36
+  const bottom = 46
+  nodes.forEach((n, i) => {
+    const angle = (2 * Math.PI * i) / nodes.length
+    out[n.id] = { x: w / 2 + Math.cos(angle) * (w / 2 - mx), y: (top + h - bottom) / 2 + Math.sin(angle) * ((h - top - bottom) / 2) }
+  })
+  const k = Math.sqrt((w * h) / nodes.length) * 0.9
+  const steps = 300
+  for (let step = 0; step < steps; step++) {
+    const move = Object.fromEntries(nodes.map((n) => [n.id, { x: 0, y: 0 }]))
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
-        const a = pos[nodes[i].id], b = pos[nodes[j].id]
-        const dx = a.x - b.x, dy = a.y - b.y
+        const a = out[nodes[i].id]
+        const b = out[nodes[j].id]
+        const dx = a.x - b.x || 0.01
+        const dy = a.y - b.y || 0.01
         const d = Math.max(1, Math.hypot(dx, dy))
-        const push = (ideal * ideal) / d / d
-        force[nodes[i].id].x += (dx / d) * push * 4
-        force[nodes[i].id].y += (dy / d) * push * 4
-        force[nodes[j].id].x -= (dx / d) * push * 4
-        force[nodes[j].id].y -= (dy / d) * push * 4
+        const push = (k * k) / d
+        move[nodes[i].id].x += (dx / d) * push
+        move[nodes[i].id].y += (dy / d) * push
+        move[nodes[j].id].x -= (dx / d) * push
+        move[nodes[j].id].y -= (dy / d) * push
       }
     }
-    for (const e of links) {
-      const a = pos[e.a.dataset_id], b = pos[e.b.dataset_id]
-      const dx = b.x - a.x, dy = b.y - a.y
+    for (const p of pairs) {
+      const a = out[p.a]
+      const b = out[p.b]
+      const dx = b.x - a.x
+      const dy = b.y - a.y
       const d = Math.max(1, Math.hypot(dx, dy))
-      const pull = ((d - ideal) / d) * 0.05 * (0.5 + e.confidence)
-      force[e.a.dataset_id].x += dx * pull
-      force[e.a.dataset_id].y += dy * pull
-      force[e.b.dataset_id].x -= dx * pull
-      force[e.b.dataset_id].y -= dy * pull
+      const pull = ((d * d) / k) * (0.5 + p.best.confidence)
+      move[p.a].x += (dx / d) * pull
+      move[p.a].y += (dy / d) * pull
+      move[p.b].x -= (dx / d) * pull
+      move[p.b].y -= (dy / d) * pull
     }
-    const cool = 1 - step / 200
+    const temperature = (w / 8) * (1 - step / steps) + 0.5
     for (const n of nodes) {
-      const p = pos[n.id]
-      p.x = Math.min(width - 150, Math.max(20, p.x + Math.max(-20, Math.min(20, force[n.id].x)) * cool))
-      p.y = Math.min(height - 20, Math.max(20, p.y + Math.max(-20, Math.min(20, force[n.id].y)) * cool))
+      const m = move[n.id]
+      const size = Math.max(1, Math.hypot(m.x, m.y))
+      const p = out[n.id]
+      p.x = Math.min(w - mx, Math.max(mx, p.x + (m.x / size) * Math.min(size, temperature)))
+      p.y = Math.min(h - bottom, Math.max(top, p.y + (m.y / size) * Math.min(size, temperature)))
     }
   }
-  return pos
+  const xs = nodes.map((n) => out[n.id].x)
+  const ys = nodes.map((n) => out[n.id].y)
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
+  for (const n of nodes) {
+    const p = out[n.id]
+    p.x = x1 > x0 ? mx + ((p.x - x0) / (x1 - x0)) * (w - 2 * mx) : w / 2
+    p.y = y1 > y0 ? top + ((p.y - y0) / (y1 - y0)) * (h - top - bottom) : (top + h - bottom) / 2
+  }
+  return out
 }
 
 function Collections({ items, onChange }) {
